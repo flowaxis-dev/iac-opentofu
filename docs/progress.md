@@ -16,3 +16,7 @@ PR #1 restricts Feature inputs and emits only stage status. Tests assert exact c
 ## 2026-12-19 · F5
 
 [PR #1](https://github.com/flowaxis-dev/iac-opentofu/pull/1) adds a SQLite simulation and tests across connections. Six tests cover plan/context tampering, expiry, stack isolation, competing applies, stale state, validation and replay after restart. Next exercise the pinned model with Core. There is no real plan or apply.
+
+## 2026-12-19 · F7 governance
+
+PR #1 verifies merge parents, route, secrets and applicable checks. Review the latest flowaxis-merge job on the current candidate. No ruleset was changed and no major version was published.

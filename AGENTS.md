@@ -7,3 +7,4 @@ Real operations, permissions changes and publication need separate authorization
 Update progress and roadmap with test scope and outstanding risks.
 Keep Feature validation backend-free. Do not log raw provider output or accept existing state.
 Keep synthetic state in temporary directories. Require concurrent replay and stale serial tests for changes to saved-plan approval.
+Preserve the flowaxis-merge result check and the read-only review workflow. Pin shared cross-repository workflows by commit.
