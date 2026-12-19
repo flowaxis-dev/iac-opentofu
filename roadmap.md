@@ -4,3 +4,4 @@
 - P0 next — Bind real saved plan inspection to protected state, durable authorization and lock ownership before implementing apply.
 - Before publication, verify compatibility with Core, CI and security checks.
 - F4 in review — validate a clean checkout from Core with OpenTofu 1.11.8. Qualify provider sources separately.
+- F5 in review — atomic approval consumption, exact synthetic plan and per-stack drift checks. Real provider qualification remains separate.

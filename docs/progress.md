@@ -12,3 +12,7 @@ Next step — Bind real saved plan inspection to protected state, durable author
 ## 2026-12-19 · F4 integration
 
 PR #1 restricts Feature inputs and emits only stage status. Tests assert exact command order, no backend, read-only lock, early stop and rejection of state. Core pins this adapter after build, tests and artifact validation. Provider policy remains pending.
+
+## 2026-12-19 · F5
+
+[PR #1](https://github.com/flowaxis-dev/iac-opentofu/pull/1) adds a SQLite simulation and tests across connections. Six tests cover plan/context tampering, expiry, stack isolation, competing applies, stale state, validation and replay after restart. Next exercise the pinned model with Core. There is no real plan or apply.
