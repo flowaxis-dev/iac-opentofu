@@ -1,0 +1,10 @@
+# Engineering checkpoint
+
+## 2026-12-19 · Backend-free OpenTofu validation and approval simulation
+
+Initial integration targets `release/0.1.0` from `feature/offline-foundation`.
+See the [pull request and checks](https://github.com/flowaxis-dev/iac-opentofu/pulls?q=is%3Apr+head%3Afeature%2Foffline-foundation) for the exact head and merge candidate. Local scope only. No release or cloud qualification.
+
+Two unit tests and provider-free fmt, init and validate with OpenTofu 1.11.8.
+
+Next step — Bind real saved plan inspection to protected state, durable authorization and lock ownership before implementing apply.
