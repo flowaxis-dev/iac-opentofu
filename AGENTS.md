@@ -5,3 +5,4 @@ Keep tests offline with synthetic identifiers. Never commit credentials, plans o
 Use feature branches and reviewed PRs into release branches. Preserve protections.
 Real operations, permissions changes and publication need separate authorization.
 Update progress and roadmap with test scope and outstanding risks.
+Keep Feature validation backend-free. Do not log raw provider output or accept existing state.

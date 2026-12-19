@@ -8,3 +8,7 @@ See the [pull request and checks](https://github.com/flowaxis-dev/iac-opentofu/p
 Two unit tests and provider-free fmt, init and validate with OpenTofu 1.11.8.
 
 Next step — Bind real saved plan inspection to protected state, durable authorization and lock ownership before implementing apply.
+
+## 2026-12-19 · F4 integration
+
+PR #1 restricts Feature inputs and emits only stage status. Tests assert exact command order, no backend, read-only lock, early stop and rejection of state. Core pins this adapter after build, tests and artifact validation. Provider policy remains pending.

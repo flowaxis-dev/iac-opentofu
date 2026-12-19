@@ -29,3 +29,22 @@ class PlanTests(unittest.TestCase):
     def test_empty_directory(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(ValueError):
             validate(Path(folder))
+
+    def test_feature_validation(self):
+        from unittest.mock import patch
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "main.tf").touch()
+            with patch("tools.validate.subprocess.run") as run:
+                validate(root)
+                self.assertEqual([c.args[0][1] for c in run.call_args_list], ["fmt", "init", "validate"])
+                self.assertIn("-backend=false", run.call_args_list[1].args[0])
+                self.assertIn("-lockfile=readonly", run.call_args_list[1].args[0])
+            with patch("tools.validate.subprocess.run", side_effect=subprocess.TimeoutExpired("tofu", 90)) as run:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    validate(root)
+                run.assert_called_once()
+            (root / "terraform.tfstate").touch()
+            with self.assertRaises(ValueError):
+                validate(root)
