@@ -24,3 +24,7 @@ PR #1 verifies merge parents, route, secrets and applicable checks. Review the l
 ## 2026-12-23 · Infrastructure-only workflow
 
 `infra.yml` checks any OpenTofu root module without an application: fmt, backend-free init with a read-only lock, validate and mocked `tofu test`. No credentials, state, plan file or apply. `examples/aws-bucket` exercises it in Library checks. Core does not call it and its pins are unchanged. Outstanding: a new immutable tag needs a separate decision.
+
+## 2026-12-23 · v1.1.0 release
+
+The owner authorized promoting the infrastructure-only workflow to `main` and tagging it as `v1.1.0`, which the README now references. `v1.0.0` is unchanged and no moving major tag exists. Consumption from an external repository is not yet qualified.

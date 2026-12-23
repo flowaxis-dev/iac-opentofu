@@ -25,12 +25,12 @@ permissions:
   contents: read
 jobs:
   infra:
-    uses: flowaxis-dev/iac-opentofu/.github/workflows/infra.yml@<full commit SHA>
+    uses: flowaxis-dev/iac-opentofu/.github/workflows/infra.yml@v1.1.0
     with:
       working-directory: infra
 ```
 
-Pin a full commit SHA: the `v1.0.0` tag predates this workflow.
+Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predates this workflow.
 
 - Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64`.
 - Set `required_version` to allow OpenTofu 1.11.8.
