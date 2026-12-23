@@ -6,12 +6,16 @@ import sys
 import tempfile
 
 
-def validate(root):
+def check_sources(root):
     if root.is_symlink() or not any(root.glob("*.tf")):
         raise ValueError("missing infrastructure sources")
     for path in root.rglob("*"):
         if path.is_symlink() or path.name == ".terraform" or ".tfstate" in path.name:
             raise ValueError("links, cached providers and state are unsupported")
+
+
+def validate(root):
+    check_sources(root)
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "TEMP", "TMP") if k in os.environ}
     with tempfile.TemporaryDirectory() as tmp:
         env.update(TF_DATA_DIR=tmp, HOME=tmp, USERPROFILE=tmp, CHECKPOINT_DISABLE="1",
