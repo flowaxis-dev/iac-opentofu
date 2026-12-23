@@ -57,6 +57,12 @@ class InfraTests(unittest.TestCase):
         self.assertEqual((calls[-1], failed), ("validate", "validate failed"))
         self.assertIn("error: main.tf:3: Missing argument ::set-env\n", out)
 
+    def test_init_failure_lists_causes(self):
+        calls, out, failed = self.execute({"init": (1, "secret")})
+        self.assertEqual((calls, failed), (["fmt", "init"], "init failed"))
+        for cause in ("lock.hcl", "required_version", "registry or module"):
+            self.assertIn(cause, out)
+
     def test_directory_stays_in_checkout(self):
         self.assertEqual(target(self.root, "."), self.root)
         for bad in ("..", "a/../..", str(self.root.parent)):

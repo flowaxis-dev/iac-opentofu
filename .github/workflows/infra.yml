@@ -34,7 +34,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.tofu-plugins
-          key: tofu-1.11.8-${{ runner.os }}-${{ hashFiles('src/**/.terraform.lock.hcl') }}
+          key: tofu-1.11.8-${{ runner.os }}-${{ inputs.working-directory }}-${{ hashFiles('src/**/.terraform.lock.hcl') }}
       - name: Check format, validate and plan offline
         working-directory: library
         env:

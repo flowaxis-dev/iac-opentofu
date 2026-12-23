@@ -34,5 +34,6 @@ Pin a full commit SHA: the `v1.0.0` tag predates this workflow.
 
 - Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64`.
 - Set `required_version` to allow OpenTofu 1.11.8.
+- Private modules and registries that need credentials are not supported: the job has none.
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
 - Failures show the stage, file, line and summary. Run `tofu` locally for the full provider message.
