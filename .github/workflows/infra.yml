@@ -1,0 +1,45 @@
+name: Infrastructure
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: OpenTofu root module, relative to the caller repository
+        type: string
+        default: infra
+permissions:
+  contents: read
+jobs:
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: iac-opentofu-${{ github.workflow }}-${{ github.ref }}-${{ inputs.working-directory }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: flowaxis-dev/iac-opentofu
+          ref: ${{ job.workflow_sha }}
+          path: library
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+        with:
+          tofu_version: '1.11.8'
+          tofu_wrapper: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.tofu-plugins
+          key: tofu-1.11.8-${{ runner.os }}-${{ hashFiles('src/**/.terraform.lock.hcl') }}
+      - name: Check format, validate and plan offline
+        working-directory: library
+        env:
+          DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          export TF_PLUGIN_CACHE_DIR="$HOME/.tofu-plugins"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          python3 -m tools.infra "$GITHUB_WORKSPACE/src" "$DIRECTORY"
