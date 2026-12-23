@@ -18,12 +18,18 @@ jobs:
           tofu_wrapper: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/validate.py examples/basic/infra
+  infra:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/infra.yml
+    with:
+      working-directory: examples/aws-bucket/infra
   review:
     permissions:
       contents: read
     uses: flowaxis-dev/core/.github/workflows/review.yml@bbdd46c9221f880af120981e6497086af686b534
   flowaxis-merge:
-    needs: [check, review]
+    needs: [check, infra, review]
     if: always()
     permissions: {}
     runs-on: ubuntu-24.04
@@ -35,7 +41,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          expected = dict.fromkeys(["check","review"], "success")
+          expected = dict.fromkeys(["check","infra","review"], "success")
           actual = {name: job["result"] for name, job in json.loads(os.environ["RESULTS"]).items()}
           if actual != expected:
               raise SystemExit(f"Unexpected results {actual}")

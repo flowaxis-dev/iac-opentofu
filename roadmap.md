@@ -6,3 +6,4 @@
 - F4 in review — validate a clean checkout from Core with OpenTofu 1.11.8. Qualify provider sources separately.
 - F5 in review — atomic approval consumption, exact synthetic plan and per-stack drift checks. Real provider qualification remains separate.
 - F7 in review — validate the exact merge candidate and secret scan before enabling required checks.
+- P0 in review — reusable infrastructure-only check for any provider with mocked offline plan. Real plan and apply stay out until protected state and authorization exist.
