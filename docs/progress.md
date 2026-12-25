@@ -28,3 +28,9 @@ PR #1 verifies merge parents, route, secrets and applicable checks. Review the l
 ## 2026-12-23 · v1.1.0 release
 
 The owner authorized promoting the infrastructure-only workflow to `main` and tagging it as `v1.1.0`, which the README now references. `v1.0.0` is unchanged and no moving major tag exists. Consumption from an external repository is not yet qualified.
+
+## 2026-12-25 · Plan and apply
+
+`deploy.yml` and `tools/deploy.py` run a saved, encrypted plan with separate Plan and Apply roles. Apply also refuses a commit that is no longer the newest of its branch. Nine tests run the real OpenTofu 1.11.8 binary on a local backend with the built-in `terraform_data` resource: convergence, replacement refusal, altered and stale plans, missing encryption, perpetual difference and redacted output. `modules/lambda-runtime` and `examples/aws-lambda` pass validation and a mocked plan with AWS provider 5.100.0. The S3 backend, its lock, OIDC and the AWS provider were not exercised against an account. This changes the earlier rule that kept real plan and apply out: the owner approved building them on 2026-12-25, not running them.
+
+Approval added the same day: apply now needs a required reviewer on the environment or a manual run that names the planning run and the plan digest. A root without an S3 backend is refused, because OpenTofu would otherwise keep the state on the runner. `integration/` runs OpenTofu with its S3 backend against moto 5.2.7: encrypted state, one apply per plan, a held lock and parallel applies with one winner. The two GitHub paths of the approval were tested as functions, not in a live run.

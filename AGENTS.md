@@ -5,6 +5,6 @@ Keep tests offline with synthetic identifiers. Never commit credentials, plans o
 Use feature branches and reviewed PRs into release branches. Preserve protections.
 Real operations, permissions changes and publication need separate authorization.
 Update progress and roadmap with test scope and outstanding risks.
-Keep Feature validation backend-free. Do not log raw provider output or accept existing state.
+Keep Feature validation (`infra.yml`) backend-free. Only `deploy.yml` may use a backend and credentials. Do not log raw provider output or accept existing state.
 Keep synthetic state in temporary directories. Require concurrent replay and stale serial tests for changes to saved-plan approval.
 Preserve the flowaxis-merge result check and the read-only review workflow. Pin shared cross-repository workflows by commit.
