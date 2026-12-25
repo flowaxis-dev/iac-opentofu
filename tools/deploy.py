@@ -35,8 +35,15 @@ def variables(account, passphrase, inputs, artifact):
     return {f"TF_VAR_{k}": v if isinstance(v, str) else json.dumps(v) for k, v in values.items()}
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def receipt(saved):
+    """The artifact receipt travels beside the plan, so an approved run does not publish again."""
+    return saved.with_name("artifact.json")
+
+
+def digest(saved):
+    """What a person approves: the encrypted plan and its artifact receipt."""
+    parts = [hashlib.sha256(path.read_bytes()).hexdigest() for path in (saved, receipt(saved)) if path.exists()]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
 def changes(shown):
@@ -51,7 +58,8 @@ def destroys(found):
 
 
 class Tofu:
-    def __init__(self, root, backend, values, data):
+    def __init__(self, root, backend, values, data, kind="s3", wait="60s"):
+        self.kind, self.wait = kind, wait
         self.root = root
         self.backend = backend
         self.env = {k: os.environ[k] for k in KEEP if k in os.environ}
@@ -72,6 +80,13 @@ class Tofu:
         check_sources(self.root)
         self.run("init", "-json", "-input=false", "-lockfile=readonly",
                  *(f"-backend-config={item}" for item in self.backend))
+        # Without a backend block OpenTofu only warns and keeps the state on the runner.
+        chosen = Path(self.env["TF_DATA_DIR"]) / "terraform.tfstate"
+        found = json.loads(chosen.read_text(encoding="utf-8")).get("backend") or {} if chosen.exists() else {}
+        if found.get("type") != self.kind:
+            raise ValueError(f'the root must declare backend "{self.kind}" {{}}')
+        if self.kind == "s3" and not (found.get("config") or {}).get("use_lockfile"):
+            raise ValueError("the state lock is off")
 
     def plan(self, output, allow_destroy):
         # Read only: the Plan role cannot write the lock. Apply takes it and refuses a stale plan.
@@ -90,8 +105,8 @@ class Tofu:
 
     def apply(self, saved, expected):
         if digest(saved) != expected:
-            raise ValueError("the saved plan does not match the reviewed digest")
-        self.run("apply", "-json", "-input=false", "-lock-timeout=60s", str(saved), seconds=2400)
+            raise ValueError("the saved plan does not match the approved digest")
+        self.run("apply", "-json", "-input=false", f"-lock-timeout={self.wait}", str(saved), seconds=2400)
         done = self.run("plan", "-json", "-input=false", "-lock=false", "-detailed-exitcode", ok=(0, 2))
         if done.returncode:
             for item in messages(done.stdout):
@@ -123,18 +138,25 @@ def main(arguments=None):
     environ = os.environ
     backend = [f"bucket={environ['STATE_BUCKET']}", f"key={environ['STATE_KEY']}",
                f"region={environ['AWS_REGION']}", "encrypt=true", "use_lockfile=true"]
+    saved, artifact = args.saved.resolve(), environ.get("ARTIFACT", "")
+    if args.stage == "plan" and artifact:
+        receipt(saved).write_text(artifact, encoding="utf-8")
+    elif args.stage == "apply":
+        if digest(saved) != environ["PLAN_SHA256"]:
+            raise ValueError("the saved plan does not match the approved digest")
+        artifact = receipt(saved).read_text(encoding="utf-8") if receipt(saved).exists() else ""
     values = variables(environ["ACCOUNT_ID"], environ.get("PASSPHRASE", ""),
-                       environ.get("INPUTS", ""), environ.get("ARTIFACT", ""))
+                       environ.get("INPUTS", ""), artifact)
     with tempfile.TemporaryDirectory() as data:
         tofu = Tofu(target(args.checkout, args.directory), backend, values, data)
         tofu.init()
         if args.stage == "plan":
-            found = tofu.plan(args.saved.resolve(), environ.get("ALLOW_DESTROY") == "true")
+            found = tofu.plan(saved, environ.get("ALLOW_DESTROY") == "true")
             print(summary(found))
             publish("GITHUB_STEP_SUMMARY", summary(found))
-            publish("GITHUB_OUTPUT", f"changes={'true' if found else 'false'}\nsha256={digest(args.saved)}")
+            publish("GITHUB_OUTPUT", f"changes={'true' if found else 'false'}\nsha256={digest(saved)}")
         else:
-            tofu.apply(args.saved.resolve(), environ["PLAN_SHA256"])
+            tofu.apply(saved, environ["PLAN_SHA256"])
             print("applied; the next plan is empty")
             publish("GITHUB_STEP_SUMMARY", "Applied. The next plan is empty.")
 

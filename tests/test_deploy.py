@@ -64,7 +64,7 @@ class DeployTests(unittest.TestCase):
 
     def tofu(self, word="private-word"):
         values = variables("111111111111", SECRET, json.dumps({"private": {"word": word}}), "")
-        tofu = Tofu(self.root, [f"path={self.base / 'state'}"], values, self.base / "data")
+        tofu = Tofu(self.root, [f"path={self.base / 'state'}"], values, self.base / "data", kind="local")
         with redirect_stdout(self.out):
             tofu.init()
         return tofu
@@ -132,6 +132,21 @@ class DeployTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "plan failed"):
             self.call(self.tofu().plan, self.saved, False)
         self.assertIn("main.tf", self.out.getvalue())
+
+    def test_missing_backend_block_is_refused(self):
+        self.write(ONE % "a")
+        text = (self.root / "main.tf").read_text().replace('backend "local" {}', "")
+        (self.root / "main.tf").write_text(text)
+        with self.assertRaisesRegex(ValueError, "must declare backend"):
+            self.tofu()
+
+    def test_digest_covers_the_receipt(self):
+        self.saved.write_bytes(b"plan")
+        alone = digest(self.saved)
+        self.saved.with_name("artifact.json").write_text('{"key": "a"}')
+        first = digest(self.saved)
+        self.saved.with_name("artifact.json").write_text('{"key": "b"}')
+        self.assertEqual(len({alone, first, digest(self.saved)}), 3)
 
     def test_variables(self):
         values = variables("111111111111", SECRET, '{"count": 1}', '{"key": "a"}')

@@ -40,12 +40,28 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 
 ## Plan and apply
 
-`.github/workflows/deploy.yml` changes real infrastructure. The `plan` job uses a read-only role, saves an encrypted plan and lists addresses and actions. The `apply` job uses another role, checks the digest, applies exactly that file and requires the next plan to be empty. There is no pause between them: a merge to the branch in the AWS trust is the approval. Set required reviewers on the environment if your GitHub plan supports them.
+`.github/workflows/deploy.yml` changes real infrastructure. The `plan` job uses a read-only role, saves an encrypted plan and lists addresses and actions. The `apply` job uses another role, checks the digest, applies exactly that file and requires the next plan to be empty. Between them, a person has to approve the plan. There are two ways:
+
+- **Required reviewers.** If the environment `<environment>` names reviewers, the same run pauses before `apply`. GitHub offers this for public repositories on every plan, and for private ones only on Enterprise.
+- **A second run by hand.** Otherwise the run ends after the plan, changes nothing and prints a run ID and a digest. Start the workflow by hand on the same branch with those two values. The digest covers the encrypted plan and the artifact receipt. The plan must come from a successful run of the same commit and expires in one day.
+
+Anyone who can start workflows in the repository can give the second kind of approval. It proves a deliberate step, not a second person.
 
 ```yaml
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      approved-plan: { type: string, default: '' }
+      approved-run: { type: string, default: '' }
+jobs:
+  # target and publish come first. Give publish the condition: inputs.approved-plan == ''
   deploy:
     needs: [target, publish]
+    if: ${{ !cancelled() && !failure() }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: flowaxis-dev/iac-opentofu/.github/workflows/deploy.yml@v2
@@ -59,6 +75,8 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
       state-bucket: example-tofu-state-${{ needs.target.outputs.account }}-${{ needs.target.outputs.region }}
       state-prefix: example-api
       artifact: ${{ needs.publish.outputs.artifact }}
+      approved-plan: ${{ inputs.approved-plan }}
+      approved-run: ${{ inputs.approved-run }}
     secrets:
       TOFU_ENCRYPTION_PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
       TOFU_INPUTS: ${{ secrets.TOFU_INPUTS }}
@@ -66,7 +84,9 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 
 - `v2` does not exist until this version is tagged.
 - The roles and buckets come from `cfn/access` in `flowaxis-dev/bootstrap`. The subjects use the environments `<environment>-plan` and `<environment>`.
-- The root declares `backend "s3" {}` and enforces plan encryption. A plain-text plan is refused.
+- The root declares `backend "s3" {}` and enforces plan encryption. A root without that block or a plain-text plan is refused.
+- One apply runs at a time per environment and application, and the S3 lock file also covers runs outside this workflow.
+- Keep `TOFU_ENCRYPTION_PASSPHRASE` somewhere safe outside GitHub too. Without it the encrypted state cannot be read.
 - The workflow sets the variables `target_account`, `encryption_passphrase` and, when given, `artifact`. `TOFU_INPUTS` is a JSON object with any other private variable.
 - A plan that deletes or replaces a resource fails unless `allow-destroy` is true.
 - If apply fails, fix the cause and run the workflow again. It makes a new plan from the current state.
