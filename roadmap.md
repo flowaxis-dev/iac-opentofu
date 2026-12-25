@@ -7,3 +7,4 @@
 - F5 in review — atomic approval consumption, exact synthetic plan and per-stack drift checks. Real provider qualification remains separate.
 - F7 in review — validate the exact merge candidate and secret scan before enabling required checks.
 - P0 in review — reusable infrastructure-only check for any provider with mocked offline plan. Real plan and apply stay out until protected state and authorization exist.
+- In review — real plan and apply (`deploy.yml`) and the ARM64 Lambda module. Next: tag as `v2` after merge, then run once in a real account with authorization.

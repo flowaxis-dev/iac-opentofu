@@ -19,11 +19,14 @@ jobs:
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/validate.py examples/basic/infra
   infra:
+    strategy:
+      matrix:
+        example: [aws-bucket, aws-lambda]
     permissions:
       contents: read
     uses: ./.github/workflows/infra.yml
     with:
-      working-directory: examples/aws-bucket/infra
+      working-directory: examples/${{ matrix.example }}/infra
   review:
     permissions:
       contents: read

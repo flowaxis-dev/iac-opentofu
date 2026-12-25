@@ -37,3 +37,39 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 - Private modules and registries that need credentials are not supported: the job has none.
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
 - Failures show the stage, file, line and summary. Run `tofu` locally for the full provider message.
+
+## Plan and apply
+
+`.github/workflows/deploy.yml` changes real infrastructure. The `plan` job uses a read-only role, saves an encrypted plan and lists addresses and actions. The `apply` job uses another role, checks the digest, applies exactly that file and requires the next plan to be empty. There is no pause between them: a merge to the branch in the AWS trust is the approval. Set required reviewers on the environment if your GitHub plan supports them.
+
+```yaml
+  deploy:
+    needs: [target, publish]
+    permissions:
+      contents: read
+      id-token: write
+    uses: flowaxis-dev/iac-opentofu/.github/workflows/deploy.yml@v2
+    with:
+      enabled: ${{ needs.target.outputs.enabled == 'true' }}
+      environment: prod
+      account-id: ${{ needs.target.outputs.account }}
+      region: ${{ needs.target.outputs.region }}
+      plan-role: ${{ needs.target.outputs.plan-role }}
+      apply-role: ${{ needs.target.outputs.apply-role }}
+      state-bucket: example-tofu-state-${{ needs.target.outputs.account }}-${{ needs.target.outputs.region }}
+      state-prefix: example-api
+      artifact: ${{ needs.publish.outputs.artifact }}
+    secrets:
+      TOFU_ENCRYPTION_PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
+      TOFU_INPUTS: ${{ secrets.TOFU_INPUTS }}
+```
+
+- `v2` does not exist until this version is tagged.
+- The roles and buckets come from `cfn/access` in `flowaxis-dev/bootstrap`. The subjects use the environments `<environment>-plan` and `<environment>`.
+- The root declares `backend "s3" {}` and enforces plan encryption. A plain-text plan is refused.
+- The workflow sets the variables `target_account`, `encryption_passphrase` and, when given, `artifact`. `TOFU_INPUTS` is a JSON object with any other private variable.
+- A plan that deletes or replaces a resource fails unless `allow-destroy` is true.
+- If apply fails, fix the cause and run the workflow again. It makes a new plan from the current state.
+- Apply refuses a commit that is no longer the newest one of its branch, so re-running an old run cannot roll back a newer deployment. Revert in Git instead.
+
+`modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`.
