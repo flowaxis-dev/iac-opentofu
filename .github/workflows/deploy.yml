@@ -142,7 +142,7 @@ jobs:
     # Runs after a plan with changes, or alone when a person brings an approved plan.
     if: >-
       !cancelled() && inputs.enabled &&
-      (needs.plan.outputs.changes == 'true' ||
+      ((needs.plan.result == 'success' && needs.plan.outputs.changes == 'true') ||
       (needs.plan.result == 'skipped' && (inputs.approved-plan != '' || inputs.approved-run != '')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
