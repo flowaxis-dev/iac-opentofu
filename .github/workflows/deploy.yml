@@ -1,0 +1,247 @@
+name: Deploy infrastructure
+# Reusable workflow. Plans, waits for a person, then applies exactly that saved plan with a different AWS role.
+# The person is a required reviewer of the environment, or whoever starts the caller by hand with
+# approved-run and approved-plan. Without either, the run ends after the plan and changes nothing.
+# The AWS trust limits both roles to the caller's branch and to this file at an immutable tag.
+# Pass both secrets by name: secrets: inherit does not cross organizations.
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        description: False skips every job. Pass the enabled output of the core target workflow.
+        type: boolean
+        required: true
+      environment:
+        type: string
+        required: true
+      working-directory:
+        type: string
+        default: infra
+      account-id:
+        type: string
+        required: true
+      region:
+        type: string
+        required: true
+      plan-role:
+        type: string
+        required: true
+      apply-role:
+        type: string
+        required: true
+      state-bucket:
+        type: string
+        required: true
+      state-prefix:
+        description: Application name. The state is stored in <state-prefix>/tofu.tfstate.
+        type: string
+        required: true
+      artifact:
+        description: JSON receipt from lambda-publish, passed to the root as the variable artifact.
+        type: string
+        default: ''
+      approved-plan:
+        description: Digest shown by the planning run. Set it with approved-run, from workflow_dispatch only.
+        type: string
+        default: ''
+      approved-run:
+        description: ID of the run that made the approved plan.
+        type: string
+        default: ''
+      allow-destroy:
+        type: boolean
+        default: false
+    secrets:
+      TOFU_ENCRYPTION_PASSPHRASE:
+        description: At least 32 characters. Protects the state and the saved plan.
+        required: true
+      TOFU_INPUTS:
+        description: JSON object with the private root variables.
+        required: false
+permissions: {}
+jobs:
+  plan:
+    if: inputs.enabled && inputs.approved-plan == '' && inputs.approved-run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}-plan
+    concurrency:
+      group: deploy-${{ inputs.environment }}-${{ inputs.state-prefix }}-plan
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+    steps:
+      - name: Validate inputs
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACCOUNT_ID: ${{ inputs.account-id }}
+          REGION: ${{ inputs.region }}
+          PLAN_ROLE: ${{ inputs.plan-role }}
+          APPLY_ROLE: ${{ inputs.apply-role }}
+          STATE_BUCKET: ${{ inputs.state-bucket }}
+          STATE_PREFIX: ${{ inputs.state-prefix }}
+        run: |
+          check() { [[ "$2" =~ $3 ]] || { echo "invalid $1"; exit 1; }; }
+          check environment "$ENVIRONMENT" '^(prod|hom)$'
+          check account-id "$ACCOUNT_ID" '^[0-9]{12}$'
+          check region "$REGION" '^[a-z]{2}(-[a-z]+)+-[0-9]$'
+          check plan-role "$PLAN_ROLE" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check apply-role "$APPLY_ROLE" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check state-bucket "$STATE_BUCKET" '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          check state-prefix "$STATE_PREFIX" '^[a-z][a-z0-9-]{1,39}$'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: library
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+        with:
+          tofu_version: '1.11.8'
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.account-id }}:role/${{ inputs.plan-role }}
+          aws-region: ${{ inputs.region }}
+          role-session-name: tofu-plan
+      - name: Plan and inspect
+        id: plan
+        working-directory: library
+        env:
+          DIRECTORY: ${{ inputs.working-directory }}
+          ACCOUNT_ID: ${{ inputs.account-id }}
+          STATE_BUCKET: ${{ inputs.state-bucket }}
+          STATE_KEY: ${{ inputs.state-prefix }}/tofu.tfstate
+          ARTIFACT: ${{ inputs.artifact }}
+          PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
+          INPUTS: ${{ secrets.TOFU_INPUTS }}
+          ALLOW_DESTROY: ${{ inputs.allow-destroy }}
+        run: |
+          mkdir "$RUNNER_TEMP/plan"
+          python3 -m tools.deploy plan "$GITHUB_WORKSPACE/src" "$DIRECTORY" "$RUNNER_TEMP/plan/tofu.plan"
+      - name: Hand over the encrypted plan
+        if: steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tofu-plan-${{ inputs.environment }}-${{ inputs.state-prefix }}
+          path: ${{ runner.temp }}/plan
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+  approval:
+    needs: plan
+    # Runs after a plan with changes, or alone when a person brings an approved plan.
+    if: >-
+      !cancelled() && inputs.enabled &&
+      ((needs.plan.result == 'success' && needs.plan.outputs.changes == 'true') ||
+      (needs.plan.result == 'skipped' && (inputs.approved-plan != '' || inputs.approved-run != '')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
+      run: ${{ steps.gate.outputs.run }}
+      sha256: ${{ steps.gate.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Require a person
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          PLAN_SHA256: ${{ needs.plan.outputs.sha256 }}
+          APPROVED_PLAN: ${{ inputs.approved-plan }}
+          APPROVED_RUN: ${{ inputs.approved-run }}
+        run: python3 -m tools.approval
+  apply:
+    needs: approval
+    if: "!cancelled() && needs.approval.result == 'success' && needs.approval.outputs.ready == 'true'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}-${{ inputs.state-prefix }}-apply
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Validate inputs
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACCOUNT_ID: ${{ inputs.account-id }}
+          REGION: ${{ inputs.region }}
+          PLAN_ROLE: ${{ inputs.plan-role }}
+          APPLY_ROLE: ${{ inputs.apply-role }}
+          STATE_BUCKET: ${{ inputs.state-bucket }}
+          STATE_PREFIX: ${{ inputs.state-prefix }}
+        run: |
+          check() { [[ "$2" =~ $3 ]] || { echo "invalid $1"; exit 1; }; }
+          check environment "$ENVIRONMENT" '^(prod|hom)$'
+          check account-id "$ACCOUNT_ID" '^[0-9]{12}$'
+          check region "$REGION" '^[a-z]{2}(-[a-z]+)+-[0-9]$'
+          check plan-role "$PLAN_ROLE" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check apply-role "$APPLY_ROLE" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check state-bucket "$STATE_BUCKET" '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          check state-prefix "$STATE_PREFIX" '^[a-z][a-z0-9-]{1,39}$'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: library
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+        with:
+          tofu_version: '1.11.8'
+          tofu_wrapper: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tofu-plan-${{ inputs.environment }}-${{ inputs.state-prefix }}
+          path: ${{ runner.temp }}/plan
+          run-id: ${{ needs.approval.outputs.run }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - name: Require the newest commit of the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/* ]] || { echo "deploy from a branch"; exit 1; }
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq .object.sha)"
+          [[ "$newest" == "$GITHUB_SHA" ]] || { echo "the branch moved on; deploy its newest commit"; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.account-id }}:role/${{ inputs.apply-role }}
+          aws-region: ${{ inputs.region }}
+          role-session-name: tofu-apply
+      - name: Apply the saved plan and confirm the next one is empty
+        working-directory: library
+        env:
+          DIRECTORY: ${{ inputs.working-directory }}
+          ACCOUNT_ID: ${{ inputs.account-id }}
+          STATE_BUCKET: ${{ inputs.state-bucket }}
+          STATE_KEY: ${{ inputs.state-prefix }}/tofu.tfstate
+          PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
+          INPUTS: ${{ secrets.TOFU_INPUTS }}
+          PLAN_SHA256: ${{ needs.approval.outputs.sha256 }}
+        run: python3 -m tools.deploy apply "$GITHUB_WORKSPACE/src" "$DIRECTORY" "$RUNNER_TEMP/plan/tofu.plan"
