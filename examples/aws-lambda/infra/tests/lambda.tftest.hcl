@@ -23,7 +23,7 @@ run "starts_switched_off_with_a_boundary" {
     error_message = "the function must start with zero concurrency"
   }
   assert {
-    condition     = aws_iam_role.runtime.permissions_boundary == "arn:aws:iam::111111111111:policy/example-example-api-boundary"
-    error_message = "the runtime role must carry the boundary"
+    condition     = aws_iam_role.runtime.permissions_boundary == "arn:aws:iam::111111111111:policy/example-runtime-ceiling" && aws_iam_role.runtime.tags["flowaxis:app"] == "example-api"
+    error_message = "the runtime role must carry the boundary and the application tag"
   }
 }
