@@ -9,7 +9,7 @@ import tempfile
 import textwrap
 import unittest
 
-from tools.deploy import Tofu, changes, destroys, digest, summary, variables
+from tools.deploy import Tofu, changes, destroys, receipt, summary, variables
 
 SECRET = "synthetic-passphrase-for-offline-tests"
 ENCRYPTION = """
@@ -73,64 +73,59 @@ class DeployTests(unittest.TestCase):
         with redirect_stdout(self.out):
             return function(*arguments)
 
-    def deploy(self):
+    def deploy(self, destroy=False):
         tofu = self.tofu()
-        found = self.call(tofu.plan, self.saved, False)
-        self.call(tofu.apply, self.saved, digest(self.saved))
+        found = changes(self.call(tofu.plan, self.saved, destroy))
+        self.call(tofu.apply, self.saved, destroy)
         return found
 
     def test_saved_plan_is_applied_and_converges(self):
         self.assertEqual(self.deploy(), [("terraform_data.one", ["create"])])
-        self.assertEqual(self.call(self.tofu().plan, self.saved, False), [])
+        self.assertEqual(changes(self.call(self.tofu().plan, self.saved)), [])
         self.assertNotIn(b"private-word", (self.base / "state").read_bytes())
         self.assertNotIn("private-word", self.out.getvalue())
 
-    def test_replacement_needs_permission(self):
+    def test_destroy_leaves_nothing(self):
+        self.deploy()
+        self.assertEqual(self.deploy(destroy=True), [("terraform_data.one", ["delete"])])
+        self.assertFalse(self.tofu().state().get("resources"))
+        self.assertEqual(changes(self.call(self.tofu().plan, self.saved, True)), [])
+
+    def test_replacement_is_announced(self):
         self.deploy()
         self.write(ONE % "b")
-        with self.assertRaisesRegex(ValueError, "allow-destroy"):
-            self.call(self.tofu().plan, self.saved, False)
-        self.assertFalse(self.saved.exists())
-        self.assertIn("would destroy or replace: terraform_data.one", self.out.getvalue())
-        self.assertEqual(len(self.call(self.tofu().plan, self.saved, True)), 1)
-
-    def test_changed_plan_file_is_refused(self):
-        tofu = self.tofu()
-        self.call(tofu.plan, self.saved, False)
-        expected = digest(self.saved)
-        self.saved.write_bytes(self.saved.read_bytes() + b" ")
-        with self.assertRaisesRegex(ValueError, "digest"):
-            self.call(tofu.apply, self.saved, expected)
-        self.assertFalse((self.base / "state").exists())
+        found = changes(self.call(self.tofu().plan, self.saved))
+        self.assertEqual(destroys(found), ["terraform_data.one"])
+        self.assertIn("deletes or replaces 1 resource", summary(found))
 
     def test_stale_plan_is_refused(self):
-        self.call(self.tofu().plan, self.saved, False)
-        old, stale = digest(self.saved), self.base / "stale.plan"
+        self.call(self.tofu().plan, self.saved)
+        stale = self.base / "stale.plan"
         self.saved.rename(stale)
         self.deploy()
         before = (self.base / "state").read_bytes()
         with self.assertRaisesRegex(ValueError, "apply failed"):
-            self.call(self.tofu().apply, stale, old)
+            self.call(self.tofu().apply, stale)
         self.assertEqual((self.base / "state").read_bytes(), before)
 
     def test_plan_without_encryption_is_refused(self):
         self.write(ONE % "a", encryption="")
         with self.assertRaisesRegex(ValueError, "encryption"):
-            self.call(self.tofu().plan, self.saved, False)
+            self.call(self.tofu().plan, self.saved)
         self.assertFalse(self.saved.exists())
 
     def test_perpetual_difference_is_reported(self):
         self.write('resource "terraform_data" "one" {\n  input = timestamp()\n}')
         tofu = self.tofu()
-        self.call(tofu.plan, self.saved, False)
+        self.call(tofu.plan, self.saved)
         with self.assertRaisesRegex(ValueError, "next plan is not empty"):
-            self.call(tofu.apply, self.saved, digest(self.saved))
+            self.call(tofu.apply, self.saved)
         self.assertIn("still pending: terraform_data.one", self.out.getvalue())
 
     def test_failure_reports_the_summary_only(self):
         self.write('resource "terraform_data" "one" {\n  input = file("missing")\n}')
         with self.assertRaisesRegex(ValueError, "plan failed"):
-            self.call(self.tofu().plan, self.saved, False)
+            self.call(self.tofu().plan, self.saved)
         self.assertIn("main.tf", self.out.getvalue())
 
     def test_missing_backend_block_is_refused(self):
@@ -140,13 +135,23 @@ class DeployTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must declare backend"):
             self.tofu()
 
-    def test_digest_covers_the_receipt(self):
-        self.saved.write_bytes(b"plan")
-        alone = digest(self.saved)
-        self.saved.with_name("artifact.json").write_text('{"key": "a"}')
-        first = digest(self.saved)
-        self.saved.with_name("artifact.json").write_text('{"key": "b"}')
-        self.assertEqual(len({alone, first, digest(self.saved)}), 3)
+    def test_receipt_comes_from_the_state(self):
+        def function(name, key, bucket="artifacts"):
+            return {"mode": "managed", "type": "aws_lambda_function", "instances": [{"attributes": {
+                "function_name": name, "s3_bucket": bucket, "s3_key": key, "s3_object_version": "v", "source_code_hash": "h"}}]}
+        self.assertIsNone(receipt({}, "artifacts", "api"))
+        self.assertIsNone(receipt({"resources": [function("api", "a", "other")]}, "artifacts", "api"))
+        self.assertEqual(receipt({"resources": [function("api", "a")]}, "artifacts", "api"),
+                         {"bucket": "artifacts", "key": "a", "version_id": "v", "sha256_base64": "h"})
+        two = {"resources": [function("api", "a"), function("job", "b")]}
+        self.assertEqual(receipt(two, "artifacts", "job")["key"], "b")
+        with self.assertRaisesRegex(ValueError, "several ZIPs"):
+            receipt(two, "artifacts", "third")
+
+    def test_provider_outside_the_list_is_refused_before_init(self):
+        (self.root / ".terraform.lock.hcl").write_text('provider "registry.opentofu.org/hashicorp/external" {\n}\n')
+        with self.assertRaisesRegex(ValueError, "hashicorp/external"):
+            self.tofu()
 
     def test_variables(self):
         values = variables("111111111111", SECRET, '{"count": 1}', '{"key": "a"}')
@@ -164,6 +169,8 @@ class DeployTests(unittest.TestCase):
         self.assertEqual([a for a, _ in found], ["a.b", "output.o"])
         self.assertEqual(destroys(found), ["a.b"])
         self.assertIn("| `a.b` | delete/create |", summary(found))
+        self.assertIn("infra.destroy", summary(found, True).splitlines()[0])
+        self.assertIn("Nothing to destroy", summary([], True))
 
     def test_apply_requires_the_newest_commit(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/deploy.yml"

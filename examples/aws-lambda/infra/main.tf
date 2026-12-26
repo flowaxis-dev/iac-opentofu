@@ -62,8 +62,8 @@ provider "aws" {
   allowed_account_ids = [var.target_account]
 }
 
-# The boundary comes from the <prefix>-access stack of flowaxis-dev/bootstrap v7. It reads the tag flowaxis:app of this role,
-# and without the tag it allows nothing. Applications that use SSM parameters also need the tags flowaxis:parameters and, for
+# The boundary comes from the <prefix>-access stack of flowaxis-dev/bootstrap. It reads the tag flowaxis:app of this role,
+# and without the tag it allows nothing. The workflow adds the tag flowaxis:repo to every resource. Applications that use SSM parameters also need the tags flowaxis:parameters and, for
 # the one parameter that the function overwrites, flowaxis:writable. Access stacks before v7 have only <prefix>-<app>-boundary.
 resource "aws_iam_role" "runtime" {
   name                 = "${local.prefix}-${local.app}-runtime"

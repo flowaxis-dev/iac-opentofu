@@ -64,8 +64,8 @@ class StateTests(unittest.TestCase):
         for change in (dict(account="111111111111"), dict(state_key="other"), dict(stack="other")):
             with self.assertRaises(ValueError):
                 self.state.plan(replace(self.ctx, **change), ["create"])
-        hom = replace(self.ctx, environment="hom", state_key="42/hom/api")
-        self.state.plan(hom, ["create"])
+        sandbox = replace(self.ctx, environment="sandbox", state_key="42/sandbox/api")
+        self.state.plan(sandbox, ["create"])
         other = replace(self.ctx, run_attempt="2/1")
         data = self.state.plan(other, ["no-op"])
         self.state.approve("old", self.ctx, self.data, 10)
@@ -73,4 +73,4 @@ class StateTests(unittest.TestCase):
         self.state.apply("new", other, data, 1)
         with self.assertRaises(ValueError):
             self.state.apply("old", self.ctx, self.data, 2)
-        self.state.plan(hom, ["update"])
+        self.state.plan(sandbox, ["update"])

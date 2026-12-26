@@ -38,58 +38,67 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
 - Failures show the stage, file, line and summary. Run `tofu` locally for the full provider message.
 
-## Plan and apply
+## Plan, apply and destroy
 
-`.github/workflows/deploy.yml` changes real infrastructure. The `plan` job uses a read-only role, saves an encrypted plan and lists addresses and actions. The `apply` job uses another role, checks the digest, applies exactly that file and requires the next plan to be empty. Between them, a person has to approve the plan. There are two ways:
-
-- **Required reviewers.** If the environment `<environment>` names reviewers, the same run pauses before `apply`. GitHub offers this for public repositories on every plan, and for private ones only on Enterprise.
-- **A second run by hand.** Otherwise the run ends after the plan, changes nothing and prints a run ID and a digest. Start the workflow by hand on the same branch with those two values. The digest covers the encrypted plan and the artifact receipt. The plan must come from a successful run of the same commit and expires in one day.
-
-Anyone who can start workflows in the repository can give the second kind of approval. It proves a deliberate step, not a second person.
+Two workflows reach real infrastructure. `plan.yml` shows a plan and changes nothing. `deploy.yml` plans and applies in one run, or plans and destroys when `destroy` is true. There is no approval step: the branch is the decision. `main` delivers to `prod` and `release/**` to `sandbox`, and both workflows refuse any other combination.
 
 ```yaml
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      approved-plan: { type: string, default: '' }
-      approved-run: { type: string, default: '' }
-jobs:
-  # target and publish come first. Give publish the condition: inputs.approved-plan == ''
-  deploy:
-    needs: [target, publish]
-    if: ${{ !cancelled() && !failure() }}
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    uses: flowaxis-dev/iac-opentofu/.github/workflows/deploy.yml@v2
+  plan:
+    needs: target
+    if: needs.target.outputs.operation == 'plan'
+    permissions: {contents: read, id-token: write}
+    uses: flowaxis-dev/iac-opentofu/.github/workflows/plan.yml@v3
     with:
       enabled: ${{ needs.target.outputs.enabled == 'true' }}
-      environment: prod
+      environment: ${{ needs.target.outputs.environment }}
       account-id: ${{ needs.target.outputs.account }}
       region: ${{ needs.target.outputs.region }}
-      plan-role: ${{ needs.target.outputs.plan-role }}
-      apply-role: ${{ needs.target.outputs.apply-role }}
-      state-bucket: example-tofu-state-${{ needs.target.outputs.account }}-${{ needs.target.outputs.region }}
-      state-prefix: example-api
-      artifact: ${{ needs.publish.outputs.artifact }}
-      approved-plan: ${{ inputs.approved-plan }}
-      approved-run: ${{ inputs.approved-run }}
+      prefix: ${{ needs.target.outputs.prefix }}
+      project: ${{ needs.target.outputs.project }}
+      app: ${{ needs.target.outputs.app }}
+      working-directory: ${{ needs.target.outputs.infra-directory }}
+      destroy: ${{ needs.target.outputs.destroy == 'true' }}
     secrets:
       TOFU_ENCRYPTION_PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
       TOFU_INPUTS: ${{ secrets.TOFU_INPUTS }}
 ```
 
-- `v2` does not exist until this version is tagged.
-- The roles and buckets come from `cfn/access` in `flowaxis-dev/bootstrap`. The subjects use the environments `<environment>-plan` and `<environment>`.
-- The root declares `backend "s3" {}` and enforces plan encryption. A root without that block or a plain-text plan is refused.
-- One apply runs at a time per environment and application, and the S3 lock file also covers runs outside this workflow.
+`deploy.yml` takes the same inputs and `artifact`, the receipt of `lambda-publish.yml` in `flowaxis-dev/cloud-aws`. Without a receipt it keeps the ZIP that is in the state. The complete caller, with both workflows, is `examples/delivery/workflow.yml` in `flowaxis-dev/core`.
+
+What a run does:
+
+1. Assumes `<prefix>-plan` or `<prefix>-apply`, from the `<prefix>-access` stack of `flowaxis-dev/bootstrap` `v8`. Role and bucket names come from `prefix`.
+2. Opens the state `repository_id:<ID>.json` in `<prefix>-tofu-state-<account>-<region>`. The ID comes from GitHub and is not an input.
+3. Saves an encrypted plan and lists addresses and actions. Deletions and replacements stand at the top of the summary and do not stop the run.
+4. **Control step.** Refuses the plan, before any change, when it has one of the problems below.
+5. Applies exactly the saved plan and requires the next plan to be empty.
+6. Writes `repository_id:<ID>.resources.json`, even after a failed apply. It lists the address, type, ID, ARN and name of each resource, and no other value.
+
+### What the control step refuses
+
+- A resource that is in the registry of another repository, by ID, ARN or name, also as the target of a permission, a policy or an import.
+- A runtime role with the tag `flowaxis:app` of an application of another repository.
+- The roles, policies, buckets and OIDC provider of the pipeline.
+- A taggable resource without `flowaxis:repo = repository_id:<ID>`. The workflow gives this tag to the AWS provider, so the root needs no change.
+- Provisioners, and providers other than `hashicorp/aws`, `hashicorp/archive` and `hashicorp/random`.
+
+A consumer cannot remove the step, because it lives in this workflow and the roles trust only this file at a FlowAxis tag. It is not the last line: the HCL runs in the same job as the credentials, and a hostile expression could read them. The four IAM locks in `flowaxis-dev/bootstrap` hold in that case, and its README lists what they do not cover.
+
+The registry knows only what went through this workflow. Something made by hand, or by a repository that has not run `v3` yet, collides only when AWS refuses the name.
+
+### Setup and use
+
+- The repository must ask GitHub for the subject `repository_id:<ID>` and have the environments `sandbox` and `prod`. See `docs/pipeline-v2.md` in `flowaxis-dev/core`.
+- The root declares `backend "s3" {}` and enforces encryption of state and plan. A root without that block or with a plain-text plan is refused.
 - Keep `TOFU_ENCRYPTION_PASSPHRASE` somewhere safe outside GitHub too. Without it the encrypted state cannot be read.
-- The workflow sets the variables `target_account`, `encryption_passphrase` and, when given, `artifact`. `TOFU_INPUTS` is a JSON object with any other private variable.
-- A plan that deletes or replaces a resource fails unless `allow-destroy` is true.
-- If apply fails, fix the cause and run the workflow again. It makes a new plan from the current state.
-- Apply refuses a commit that is no longer the newest one of its branch, so re-running an old run cannot roll back a newer deployment. Revert in Git instead.
+- The workflow sets the variables `target_account`, `encryption_passphrase` and `artifact`. `TOFU_INPUTS` is a JSON object with any other private variable.
+- One change runs at a time per environment, and the S3 lock file also covers runs outside this workflow.
+- A run refuses a commit that is no longer the newest one of its branch, so re-running an old run cannot roll back a newer deployment. Revert in Git instead.
+- If apply fails, fix the cause and run it again. It makes a new plan from the current state.
+- A bucket with objects, or any resource with its own deletion protection, still stops a destroy.
+
+### Migrate from `v2`
+
+`v2` keeps working with the roles of `<prefix>-app-<app>`. To move, follow [Migrate to v8](https://github.com/flowaxis-dev/bootstrap/blob/main/cfn/README.md#migrate-to-v8): an administrator copies the state once to the new key, and the first plan must show only the new tag. The inputs `plan-role`, `apply-role`, `state-bucket`, `state-prefix`, `approved-plan`, `approved-run` and `allow-destroy` no longer exist.
 
 `modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`.
