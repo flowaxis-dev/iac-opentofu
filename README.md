@@ -82,6 +82,7 @@ What a run does:
 - A runtime role with the tag `flowaxis:app` of an application of another repository.
 - The roles, policies, buckets and OIDC provider of the pipeline.
 - A taggable resource without `flowaxis:repo = repository_id:<ID>`. The workflow gives this tag to the AWS provider, so the root needs no change.
+- A new permission for an Alexa Smart Home skill (`alexa-connectedhome.amazon.com`) without `event_source_token`, the skill ID. IAM has no condition for it when the permission is added.
 - Provisioners, and providers other than `hashicorp/aws`, `hashicorp/archive` and `hashicorp/random`.
 
 A consumer cannot remove the step, because it lives in this workflow and the roles trust only this file at a FlowAxis tag. It is not the last line: the HCL runs in the same job as the credentials, and a hostile expression could read them. The four IAM locks in `flowaxis-dev/bootstrap` hold in that case, and its README lists what they do not cover.

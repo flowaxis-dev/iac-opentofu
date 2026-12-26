@@ -37,6 +37,19 @@ class PlanRules(unittest.TestCase):
         self.refused("only known after apply", change("aws_sqs_queue.q", after={"name": "q"}, unknown={"tags_all": True}))
         self.assertEqual(self.check(change("aws_sqs_queue.q", ("delete",), before={"name": "q", "tags_all": {}})), [])
 
+    def test_an_alexa_permission_names_the_skill(self):
+        def permission(actions=("create",), unknown=None, **more):
+            return change("aws_lambda_permission.alexa", actions, after={"function_name": "api", "principal": control.ALEXA, **more}, unknown=unknown)
+        skill = "amzn1.ask.skill.00000000-0000-0000-0000-000000000000"
+        self.assertEqual(self.check(permission(event_source_token=skill), permission(("delete", "create"), event_source_token=skill)), [])
+        for item in (permission(), permission(event_source_token=None), permission(event_source_token=""), permission(("create", "delete"))):
+            self.refused("must have the skill ID", item)
+        self.refused("only known after apply", permission(unknown={"event_source_token": True}))
+        # Other services have no token, and what already exists or goes away is not in question.
+        self.assertEqual(self.check(change("aws_lambda_permission.p", after={"function_name": "api", "principal": "events.amazonaws.com"}),
+                                    permission(("no-op",)),
+                                    change("aws_lambda_permission.p", ("delete",), before={"function_name": "api", "principal": control.ALEXA})), [])
+
     def test_provisioners_at_any_depth(self):
         module = {"resources": [{"address": "terraform_data.x", "provisioners": [{"type": "local-exec"}]}]}
         self.refused("module.a.module.b.terraform_data.x: provisioners",
