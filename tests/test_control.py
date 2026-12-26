@@ -7,7 +7,8 @@ import unittest
 from tools import control
 
 OWN, OTHER = "123", "1234"
-TAGS = {control.TAG: "repository_id:123"}
+TAGS = {control.TAG: "repository_id:123", control.PREFIX_TAG: "fx"}
+INVOKE = "arn:aws:execute-api:us-east-1:111111111111:%s/*"
 
 
 def change(address, actions=("create",), before=None, after=None, unknown=None, **more):
@@ -15,7 +16,7 @@ def change(address, actions=("create",), before=None, after=None, unknown=None, 
             "change": {"actions": list(actions), "before": before, "after": after, "after_unknown": unknown or {}, **more}}
 
 
-class PlanRules(unittest.TestCase):
+class PlanCase(unittest.TestCase):
     def check(self, *items, others=None, configuration=None):
         shown = {"resource_changes": list(items), "configuration": {"root_module": configuration or {}}}
         return control.check_plan(shown, "fx", OWN, others or {})
@@ -23,6 +24,8 @@ class PlanRules(unittest.TestCase):
     def refused(self, text, *items, **options):
         self.assertIn(text, "\n".join(self.check(*items, **options)))
 
+
+class PlanRules(PlanCase):
     def test_own_tagged_resources_pass(self):
         self.assertEqual(self.check(
             change("aws_sqs_queue.q", after={"name": "fx-api", "tags_all": TAGS}),
@@ -34,6 +37,8 @@ class PlanRules(unittest.TestCase):
         for tags in ({}, None, {control.TAG: "repository_id:1234"}):
             self.refused("must be repository_id:123", change("aws_sqs_queue.q", after={"name": "q", "tags_all": tags}))
         self.refused("must be", change("aws_sqs_queue.q", ("update",), after={"tags_all": {}}))
+        for tags in ({control.TAG: TAGS[control.TAG]}, {**TAGS, control.PREFIX_TAG: "other"}):
+            self.refused("flowaxis:prefix must be fx", change("aws_sqs_queue.q", after={"name": "q", "tags_all": tags}))
         self.refused("only known after apply", change("aws_sqs_queue.q", after={"name": "q"}, unknown={"tags_all": True}))
         self.assertEqual(self.check(change("aws_sqs_queue.q", ("delete",), before={"name": "q", "tags_all": {}})), [])
 
@@ -93,6 +98,88 @@ class PlanRules(unittest.TestCase):
             self.refused("flowaxis:app billing belongs to repository 1234",
                          change("aws_iam_role.r", actions, after={**role("billing"), "name": "fx-api-runtime"}), others=others)
         self.assertEqual(self.check(change("aws_iam_role.r", after=role("api")), others=others), [])
+
+
+class SharedUse(PlanCase):
+    """Using a resource of another repository, and adding to it, without changing it."""
+    ARN = "arn:aws:sns:us-east-1:111111111111:fx-shared"
+    OTHERS = {OTHER: {"resources": [
+        {"type": "aws_apigatewayv2_api", "id": "shared1", "name": "fx-shared"}, {"type": "aws_api_gateway_rest_api", "id": "rest1"},
+        {"type": "aws_apigatewayv2_route", "id": "route1"}, {"type": "aws_apigatewayv2_integration", "id": "int1"},
+        {"type": "aws_apigatewayv2_api_mapping", "id": "map1"}, {"type": "aws_sns_topic", "id": ARN, "arn": ARN, "name": "fx-shared"},
+        {"type": "aws_sns_topic_subscription", "id": ARN + ":1", "arn": ARN + ":1"},
+        {"type": "aws_cloudwatch_event_bus", "id": "fx-shared", "name": "fx-shared"}]}}
+
+    def policy(self, resource=None, action="execute-api:Invoke", **statement):
+        statement = {"Effect": "Allow", "Action": action, "Resource": resource, **statement}
+        return json.dumps({"Statement": {k: v for k, v in statement.items() if v is not None}})
+
+    def role_policy(self, document, actions=("create",)):
+        return change("aws_iam_role_policy.p", actions, after={"role": "fx-api-runtime", "policy": document})
+
+    def test_additions_to_a_shared_resource(self):
+        self.assertEqual(self.check(
+            change("aws_apigatewayv2_integration.i", after={"api_id": "shared1"}),
+            change("aws_apigatewayv2_route.r", after={"api_id": "shared1", "route_key": "GET /a"}),
+            change("aws_apigatewayv2_route.r", ("delete",), before={"api_id": "shared1", "id": "mine"}),
+            change("aws_apigatewayv2_api_mapping.m", after={"api_id": "shared1", "domain_name": "api.example.com"}),
+            change("aws_sns_topic_subscription.s", after={"topic_arn": self.ARN, "protocol": "sqs"}),
+            change("aws_cloudwatch_event_rule.r", after={"name": "fx-api", "event_bus_name": "fx-shared", "tags_all": TAGS}),
+            change("aws_lambda_event_source_mapping.m", after={"function_name": "api", "event_source_arn": self.ARN, "tags_all": TAGS}),
+            others=self.OTHERS), [])
+
+    def test_what_another_repository_added_stays_its_own(self):
+        for kind, values in (("route", {"api_id": "shared1", "id": "route1"}), ("integration", {"api_id": "shared1", "id": "int1"}),
+                             ("api_mapping", {"api_id": "shared1", "id": "map1"})):
+            for actions in (("update",), ("delete",), ("delete", "create")):
+                self.refused("belongs to repository 1234", change(f"aws_apigatewayv2_{kind}.x", actions, before=values, after=values), others=self.OTHERS)
+            self.refused("belongs to repository 1234", change(f"aws_apigatewayv2_{kind}.x", ("no-op",), before=values, after=values,
+                                                              importing={"id": "shared1/" + values["id"]}), others=self.OTHERS)
+        self.refused("belongs to repository 1234", change("aws_sns_topic_subscription.s", ("delete",), before={
+            "topic_arn": self.ARN, "arn": self.ARN + ":1"}), others=self.OTHERS)
+
+    def test_the_shared_resource_itself_stays_out_of_reach(self):
+        for item in (change("aws_apigatewayv2_api.a", ("update",), before={"id": "shared1"}, after={"id": "shared1", "tags_all": TAGS}),
+                     change("aws_apigatewayv2_api.a", ("delete",), before={"id": "shared1"}),
+                     change("aws_apigatewayv2_stage.s", after={"api_id": "shared1", "tags_all": TAGS}),
+                     change("aws_apigatewayv2_authorizer.a", after={"api_id": "shared1"}),
+                     change("aws_api_gateway_resource.r", after={"rest_api_id": "rest1"}),
+                     change("aws_sns_topic_policy.p", after={"arn": self.ARN}),
+                     change("aws_cloudwatch_event_bus_policy.p", after={"event_bus_name": "fx-shared"}),
+                     change("aws_cloudwatch_event_permission.p", after={"event_bus_name": "fx-shared"})):
+            self.refused("belongs to repository 1234", item, others=self.OTHERS)
+
+    def test_calls_to_an_api_of_the_prefix(self):
+        mine = change("aws_apigatewayv2_api.a", ("no-op",), before={"id": "mine1"}, after={"id": "mine1"})
+        for document in (self.policy(INVOKE % "shared1"), self.policy([INVOKE % "rest1", INVOKE % "mine1"], ["execute-api:*", "sqs:SendMessage"]),
+                         self.policy("arn:aws:s3:::fx-api/*", "*"), self.policy("*", "sqs:SendMessage"),
+                         self.policy("*", None, NotAction="execute-api:*"), self.policy("*", Effect="Deny")):
+            self.assertEqual(self.check(mine, self.role_policy(document), others=self.OTHERS), [], document)
+        self.assertEqual(self.check(change("aws_iam_role_policy.p", after={"role": "r"}, unknown={"policy": True})), [])
+
+    def test_calls_to_any_other_api_are_refused(self):
+        for document in (self.policy(INVOKE % "foreign"), self.policy(INVOKE % "*"), self.policy(INVOKE % "shared*"), self.policy("*"),
+                         self.policy(INVOKE % "${aws:PrincipalTag/x}"), self.policy("arn:aws:execute-api:*"), self.policy("arn:aws:*:*:*:shared*"),
+                         self.policy([INVOKE % "shared1", INVOKE % "foreign"]), self.policy("*", "Execute-API:Inv*"), self.policy("*", "*"),
+                         self.policy("*", None, NotAction="iam:*"), self.policy(NotResource=INVOKE % "shared1")):
+            for actions in (("create",), ("update",), ("no-op",)):
+                self.refused("no API in the registries of this prefix", self.role_policy(document, actions), others=self.OTHERS)
+            self.refused("no API", change("aws_iam_policy.p", after={"name": "fx-p", "policy": document, "tags_all": TAGS}), others=self.OTHERS)
+            self.refused("no API", change("aws_iam_role.r", after={"name": "fx-r", "tags_all": TAGS, "inline_policy": [{"policy": document}]}),
+                         others=self.OTHERS)
+        # Reading an API as data does not make it one of the prefix. A policy on its way out does not matter.
+        data = {**change("aws_apigatewayv2_api.d", ("read",), after={"id": "foreign"}), "mode": "data"}
+        self.refused("no API", data, self.role_policy(self.policy(INVOKE % "foreign")))
+        self.assertEqual(self.check(change("aws_iam_role_policy.p", ("delete",), before={"role": "r", "policy": self.policy("*")})), [])
+        self.refused("cannot be read", self.role_policy("[]"))
+
+    def test_managed_policies_that_open_every_api(self):
+        head = "arn:aws:iam::aws:policy/"
+        for item in (change("aws_iam_role_policy_attachment.a", after={"role": "r", "policy_arn": head + "AdministratorAccess"}),
+                     change("aws_iam_role_policy_attachments_exclusive.a", after={"policy_arns": [head + "PowerUserAccess"]}),
+                     change("aws_iam_role.r", after={"name": "r", "tags_all": TAGS, "managed_policy_arns": [head + "AmazonAPIGatewayInvokeFullAccess"]})):
+            self.refused("opens the APIs of every prefix", item)
+        self.assertEqual(self.check(change("aws_iam_role_policy_attachment.a", after={"role": "r", "policy_arn": head + "AWSXRayDaemonWriteAccess"})), [])
 
 
 class RegistryTests(unittest.TestCase):
