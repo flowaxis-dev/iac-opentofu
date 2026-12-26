@@ -10,3 +10,5 @@
 - In review — real plan and apply (`deploy.yml`) and the ARM64 Lambda module. Next: tag as `v2` after merge, then run once in a real account with authorization.
 - In review — Lambda example with the fixed boundary of `bootstrap` `v7`. Merged.
 - In review — Plan, apply and destroy in one run, state and registry by repository ID, and the control step. Next: tag as `v3` after `bootstrap` `v8`, then try the custom subject against an empty bucket in a real account before moving any state.
+
+- Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
