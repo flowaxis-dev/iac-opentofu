@@ -62,10 +62,13 @@ provider "aws" {
   allowed_account_ids = [var.target_account]
 }
 
-# Name and boundary come from the lambda-app access template in flowaxis-dev/bootstrap.
+# The boundary comes from the <prefix>-access stack of flowaxis-dev/bootstrap v7. It reads the tag flowaxis:app of this role,
+# and without the tag it allows nothing. Applications that use SSM parameters also need the tags flowaxis:parameters and, for
+# the one parameter that the function overwrites, flowaxis:writable. Access stacks before v7 have only <prefix>-<app>-boundary.
 resource "aws_iam_role" "runtime" {
   name                 = "${local.prefix}-${local.app}-runtime"
-  permissions_boundary = "arn:aws:iam::${var.target_account}:policy/${local.prefix}-${local.app}-boundary"
+  permissions_boundary = "arn:aws:iam::${var.target_account}:policy/${local.prefix}-runtime-ceiling"
+  tags                 = { "flowaxis:app" = local.app }
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
