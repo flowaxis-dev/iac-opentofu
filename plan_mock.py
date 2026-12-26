@@ -30,7 +30,7 @@ def validate_actions(context, actions):
     if not isinstance(actions, (list, tuple)) or not actions or any(
             action not in ("create", "update", "no-op") for action in actions):
         raise ValueError("unsupported plan")
-    if not all(vars(context).values()) or context.environment not in ("hom", "prod"):
+    if not all(vars(context).values()) or context.environment not in ("sandbox", "prod"):
         raise ValueError("incomplete context")
 
 

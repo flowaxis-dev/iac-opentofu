@@ -8,4 +8,5 @@
 - F7 in review — validate the exact merge candidate and secret scan before enabling required checks.
 - P0 in review — reusable infrastructure-only check for any provider with mocked offline plan. Real plan and apply stay out until protected state and authorization exist.
 - In review — real plan and apply (`deploy.yml`) and the ARM64 Lambda module. Next: tag as `v2` after merge, then run once in a real account with authorization.
-- In review — Lambda example with the fixed boundary of `bootstrap` `v7`. Next: merge after that tag exists.
+- In review — Lambda example with the fixed boundary of `bootstrap` `v7`. Merged.
+- In review — Plan, apply and destroy in one run, state and registry by repository ID, and the control step. Next: tag as `v3` after `bootstrap` `v8`, then try the custom subject against an empty bucket in a real account before moving any state.

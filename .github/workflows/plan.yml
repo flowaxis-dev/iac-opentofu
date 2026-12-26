@@ -1,0 +1,109 @@
+name: Plan infrastructure
+# Reusable workflow. Shows what the terraform action would do and changes nothing. With infra.destroy it shows the destroy.
+# It is a separate file from deploy.yml because AWS trusts each central role from one file only: a run of this one
+# cannot get the Apply role. Pass both secrets by name: secrets: inherit does not cross organizations.
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        description: False skips every job. Pass the enabled output of the core target workflow.
+        type: boolean
+        required: true
+      environment:
+        description: sandbox (from release/**) or prod (from main)
+        type: string
+        required: true
+      account-id:
+        type: string
+        required: true
+      region:
+        type: string
+        required: true
+      prefix:
+        description: Prefix of the <Prefix>-access stack. It names the roles and the buckets.
+        type: string
+        required: true
+      project:
+        type: string
+        required: true
+      app:
+        description: Function name. It picks the published ZIP when the state has several functions.
+        type: string
+        required: true
+      working-directory:
+        type: string
+        default: infra
+      destroy:
+        description: infra.destroy from pipeline.yaml.
+        type: boolean
+        default: false
+    secrets:
+      TOFU_ENCRYPTION_PASSPHRASE:
+        description: At least 32 characters. Protects the state and the saved plan.
+        required: true
+      TOFU_INPUTS:
+        description: JSON object with the private root variables.
+        required: false
+permissions: {}
+jobs:
+  plan:
+    if: inputs.enabled
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: plan-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      ACCOUNT_ID: ${{ inputs.account-id }}
+      REGION: ${{ inputs.region }}
+      PREFIX: ${{ inputs.prefix }}
+      PROJECT: ${{ inputs.project }}
+      APP: ${{ inputs.app }}
+      DIRECTORY: ${{ inputs.working-directory }}
+      DESTROY: ${{ inputs.destroy }}
+    steps:
+      - name: Validate inputs
+        run: |
+          check() { [[ "$2" =~ $3 ]] || { echo "invalid $1"; exit 1; }; }
+          check environment "$ENVIRONMENT" '^(sandbox|prod)$'
+          check account-id "$ACCOUNT_ID" '^[0-9]{12}$'
+          check region "$REGION" '^[a-z]{2}(-[a-z]+)+-[0-9]$'
+          check prefix "$PREFIX" '^[a-z][a-z0-9-]{1,11}$'
+          check project "$PROJECT" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check app "$APP" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          case "$ENVIRONMENT:$GITHUB_REF" in
+            prod:refs/heads/main|sandbox:refs/heads/release/*) ;;
+            *) echo "main delivers to prod and release/** to sandbox"; exit 1 ;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: library
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+        with:
+          tofu_version: '1.11.8'
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        id: login
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.account-id }}:role/${{ inputs.prefix }}-plan
+          aws-region: ${{ inputs.region }}
+          role-session-name: tofu-plan
+      - name: Plan and check
+        working-directory: library
+        env:
+          PASSPHRASE: ${{ secrets.TOFU_ENCRYPTION_PASSPHRASE }}
+          INPUTS: ${{ secrets.TOFU_INPUTS }}
+        run: python3 -m tools.deploy plan "$GITHUB_WORKSPACE/src" "$DIRECTORY"

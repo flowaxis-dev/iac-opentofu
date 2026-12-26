@@ -9,7 +9,7 @@ variables {
   target_account        = "111111111111"
   artifact = {
     bucket        = "example-artifacts-111111111111-us-east-1"
-    key           = "example-api/47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU.zip"
+    key           = "repository_id:123/47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU.zip"
     version_id    = "synthetic-version"
     sha256_base64 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
   }

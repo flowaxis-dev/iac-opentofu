@@ -1,10 +1,9 @@
-"""Plan and apply one OpenTofu root with a remote backend.
+"""Plan, apply or destroy one OpenTofu root with a remote backend.
 
-The plan is saved, inspected and handed to a separate job. Raw OpenTofu output is never logged:
-only diagnostics summaries, resource addresses and actions are printed.
+Raw OpenTofu output is never logged: only diagnostics summaries, resource addresses and actions are
+printed. Every plan passes the rules in tools/control.py before it is applied.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from tools import control
 from tools.infra import clean, messages, report, target
 from tools.validate import check_sources
 
@@ -35,15 +35,23 @@ def variables(account, passphrase, inputs, artifact):
     return {f"TF_VAR_{k}": v if isinstance(v, str) else json.dumps(v) for k, v in values.items()}
 
 
-def receipt(saved):
-    """The artifact receipt travels beside the plan, so an approved run does not publish again."""
-    return saved.with_name("artifact.json")
-
-
-def digest(saved):
-    """What a person approves: the encrypted plan and its artifact receipt."""
-    parts = [hashlib.sha256(path.read_bytes()).hexdigest() for path in (saved, receipt(saved)) if path.exists()]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+def receipt(state, bucket, app):
+    """The published ZIP that the function runs now, so that only lambda-deploy publishes a new one."""
+    found = {}
+    for item in state.get("resources", []):
+        if item["mode"] == "managed" and item["type"] == "aws_lambda_function":
+            for instance in item["instances"]:
+                values = instance.get("attributes") or {}
+                if values.get("s3_bucket") == bucket and values.get("s3_object_version"):
+                    found[values.get("function_name")] = {
+                        "bucket": bucket, "key": values["s3_key"], "version_id": values["s3_object_version"],
+                        "sha256_base64": values["source_code_hash"]}
+    if app in found:
+        return found[app]
+    same = {json.dumps(item, sort_keys=True) for item in found.values()}
+    if len(same) > 1:
+        raise ValueError("the state has several ZIPs and none is of the function " + app)
+    return json.loads(same.pop()) if same else None
 
 
 def changes(shown):
@@ -78,8 +86,10 @@ class Tofu:
 
     def init(self):
         check_sources(self.root)
+        control.check_providers(control.locked(self.root))
         self.run("init", "-json", "-input=false", "-lockfile=readonly",
                  *(f"-backend-config={item}" for item in self.backend))
+        control.check_providers(control.installed(Path(self.env["TF_DATA_DIR"])))
         # Without a backend block OpenTofu only warns and keeps the state on the runner.
         chosen = Path(self.env["TF_DATA_DIR"]) / "terraform.tfstate"
         found = json.loads(chosen.read_text(encoding="utf-8")).get("backend") or {} if chosen.exists() else {}
@@ -88,38 +98,42 @@ class Tofu:
         if self.kind == "s3" and not (found.get("config") or {}).get("use_lockfile"):
             raise ValueError("the state lock is off")
 
-    def plan(self, output, allow_destroy):
-        # Read only: the Plan role cannot write the lock. Apply takes it and refuses a stale plan.
-        self.run("plan", "-json", "-input=false", "-lock=false", f"-out={output}")
+    def state(self):
+        text = self.run("state", "pull").stdout
+        return json.loads(text) if text.strip() else {}
+
+    def plan(self, output, destroy=False):
+        """Save the plan and return it as JSON. It is read only, so it does not take the lock: apply does."""
+        mode = ["-destroy"] if destroy else []
+        self.run("plan", "-json", "-input=false", "-lock=false", *mode, f"-out={output}")
         if output.read_bytes()[:2] == b"PK":
             output.unlink()
             raise ValueError("the root must enforce plan encryption")
-        found = changes(json.loads(self.run("show", "-json", str(output)).stdout))
-        blocked = destroys(found)
-        if blocked and not allow_destroy:
-            output.unlink()
-            for address in blocked:
-                print(f"would destroy or replace: {clean(address)}")
-            raise ValueError("the plan destroys resources and allow-destroy is false")
-        return found
+        return json.loads(self.run("show", "-json", str(output)).stdout)
 
-    def apply(self, saved, expected):
-        if digest(saved) != expected:
-            raise ValueError("the saved plan does not match the approved digest")
+    def apply(self, saved, destroy=False):
+        """Apply exactly the saved plan. OpenTofu refuses it if the state changed in between."""
         self.run("apply", "-json", "-input=false", f"-lock-timeout={self.wait}", str(saved), seconds=2400)
-        done = self.run("plan", "-json", "-input=false", "-lock=false", "-detailed-exitcode", ok=(0, 2))
+        mode = ["-destroy"] if destroy else []
+        done = self.run("plan", "-json", "-input=false", "-lock=false", *mode, "-detailed-exitcode", ok=(0, 2))
         if done.returncode:
             for item in messages(done.stdout):
                 if item.get("type") == "planned_change":
                     print(f"still pending: {clean(item['change']['resource']['addr'])}")
-            raise ValueError("applied, but the next plan is not empty")
+            raise ValueError("destroyed, but something is left" if destroy else "applied, but the next plan is not empty")
 
 
-def summary(found):
+def summary(found, destroy=False):
+    lines = []
+    if destroy:
+        lines += ["**`infra.destroy` is true in pipeline.yaml: the terraform action DESTROYS everything below.**", ""]
     if not found:
-        return "No changes."
-    rows = ["| Resource | Action |", "|---|---|"]
-    return "\n".join(rows + [f"| `{clean(address)}` | {'/'.join(actions)} |" for address, actions in found])
+        return "\n".join(lines + ["Nothing to destroy." if destroy else "No changes."])
+    gone = destroys(found)
+    if gone and not destroy:
+        lines += [f"**This plan deletes or replaces {len(gone)} resource(s).**", ""]
+    lines += ["| Resource | Action |", "|---|---|"]
+    return "\n".join(lines + [f"| `{clean(address)}` | {'/'.join(actions)} |" for address, actions in found])
 
 
 def publish(name, text):
@@ -128,37 +142,61 @@ def publish(name, text):
             stream.write(text + "\n")
 
 
+# Any receipt will do for a destroy: the variable only has to pass its validation.
+NO_ARTIFACT = {"key": "none", "version_id": "none", "sha256_base64": "A" * 43 + "="}
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["plan", "apply"])
+    parser.add_argument("stage", choices=["plan", "deploy", "register"])
     parser.add_argument("checkout", type=Path)
     parser.add_argument("directory")
-    parser.add_argument("saved", type=Path)
     args = parser.parse_args(arguments)
     environ = os.environ
-    backend = [f"bucket={environ['STATE_BUCKET']}", f"key={environ['STATE_KEY']}",
-               f"region={environ['AWS_REGION']}", "encrypt=true", "use_lockfile=true"]
-    saved, artifact = args.saved.resolve(), environ.get("ARTIFACT", "")
-    if args.stage == "plan" and artifact:
-        receipt(saved).write_text(artifact, encoding="utf-8")
-    elif args.stage == "apply":
-        if digest(saved) != environ["PLAN_SHA256"]:
-            raise ValueError("the saved plan does not match the approved digest")
-        artifact = receipt(saved).read_text(encoding="utf-8") if receipt(saved).exists() else ""
-    values = variables(environ["ACCOUNT_ID"], environ.get("PASSPHRASE", ""),
-                       environ.get("INPUTS", ""), artifact)
-    with tempfile.TemporaryDirectory() as data:
-        tofu = Tofu(target(args.checkout, args.directory), backend, values, data)
+    prefix, account, region = environ["PREFIX"], environ["ACCOUNT_ID"], environ["AWS_REGION"]
+    repository, destroy = environ["GITHUB_REPOSITORY_ID"], environ.get("DESTROY") == "true"
+    bucket, artifact = f"{prefix}-tofu-state-{account}-{region}", environ.get("ARTIFACT", "")
+    if destroy and artifact:
+        raise ValueError("infra.destroy is true, so a new ZIP cannot be deployed")
+    backend = [f"bucket={bucket}", f"key={control.state_key(repository)}", f"region={region}", "encrypt=true", "use_lockfile=true"]
+    values = variables(account, environ.get("PASSPHRASE", ""), environ.get("INPUTS", ""), artifact)
+    values[f"TF_AWS_DEFAULT_TAGS_{control.TAG}"] = control.subject(repository)
+    with tempfile.TemporaryDirectory() as folder:
+        tofu = Tofu(target(args.checkout, args.directory), backend, values, Path(folder) / "data")
         tofu.init()
-        if args.stage == "plan":
-            found = tofu.plan(saved, environ.get("ALLOW_DESTROY") == "true")
-            print(summary(found))
-            publish("GITHUB_STEP_SUMMARY", summary(found))
-            publish("GITHUB_OUTPUT", f"changes={'true' if found else 'false'}\nsha256={digest(saved)}")
-        else:
-            tofu.apply(saved, environ["PLAN_SHA256"])
-            print("applied; the next plan is empty")
-            publish("GITHUB_STEP_SUMMARY", "Applied. The next plan is empty.")
+        state = tofu.state()
+        if args.stage == "register":
+            data = control.registry(state, repository, environ["PROJECT"], environ["GITHUB_SHA"], environ["GITHUB_RUN_ID"])
+            control.write_registry(bucket, data)
+            print(f"registered {len(data['resources'])} resources")
+            return
+        if not artifact:
+            artifacts = f"{prefix}-artifacts-{account}-{region}"
+            current = receipt(state, artifacts, environ["APP"]) or ({"bucket": artifacts, **NO_ARTIFACT} if destroy else None)
+            if current:
+                tofu.env["TF_VAR_artifact"] = json.dumps(current)
+            else:
+                print("the state has no published ZIP yet: the first deploy of a function must be lambda-deploy")
+        others, warnings = control.read_others(bucket, repository)
+        for text in warnings:
+            print(f"::warning::{clean(text)}")
+        saved = Path(folder) / "tofu.plan"
+        shown = tofu.plan(saved, destroy)
+        found = changes(shown)
+        print(summary(found, destroy))
+        publish("GITHUB_STEP_SUMMARY", summary(found, destroy))
+        problems = control.check_plan(shown, prefix, repository, others)
+        if problems:
+            for text in problems:
+                print(f"refused: {clean(text)}")
+                publish("GITHUB_STEP_SUMMARY", f"- **Refused:** {clean(text)}")
+            raise ValueError("the plan reaches outside of this repository; nothing was changed")
+        if args.stage == "plan" or not found:
+            return
+        tofu.apply(saved, destroy)
+        done = "Destroyed. Nothing is left in the state." if destroy else "Applied. The next plan is empty."
+        print(done)
+        publish("GITHUB_STEP_SUMMARY", "\n" + done)
 
 
 if __name__ == "__main__":
