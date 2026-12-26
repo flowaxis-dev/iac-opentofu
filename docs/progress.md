@@ -40,3 +40,5 @@ The Lambda example uses the fixed boundary `<prefix>-runtime-ceiling` of `bootst
 ## 2026-12-26 · One run, central roles
 
 `plan.yml` is new and `deploy.yml` was rewritten for `v3`. The branch decides the environment and there is no approval between plan and apply, by decision of the owner. `tools/approval.py` was removed. State and registry are named by the repository ID. `tools/control.py` checks each plan before a change: other repositories, the pipeline itself, the tag `flowaxis:repo`, provisioners and providers. Unit tests run the real OpenTofu 1.11.8. `integration/` runs plan, deploy, register and destroy with the S3 backend against moto 5.2.7. A local run with the real AWS provider 5.100.0 against moto confirmed the default tag, the registry, the refusal of a collision and of a foreign tag, and the destroy, with a topic and a log group. The Lambda resources ran only with mocks. Nothing ran in a real account, and the custom subject as a policy variable is not confirmed.
+
+The account test of the custom subject was skipped by decision of the owner. The README now says that it is untested and that no state may move before it.

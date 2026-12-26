@@ -40,6 +40,8 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 
 ## Plan, apply and destroy
 
+> **Not tested in AWS.** The separation by `repository_id:<ID>` is documented by AWS and was only modelled offline here. Do not migrate any state to the new key before confirming, in a real account, that a repository reaches its own key and is refused on the key of another.
+
 Two workflows reach real infrastructure. `plan.yml` shows a plan and changes nothing. `deploy.yml` plans and applies in one run, or plans and destroys when `destroy` is true. There is no approval step: the branch is the decision. `main` delivers to `prod` and `release/**` to `sandbox`, and both workflows refuse any other combination.
 
 ```yaml
