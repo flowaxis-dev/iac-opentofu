@@ -15,6 +15,7 @@ HOSTS = ("registry.opentofu.org", "registry.terraform.io")
 # Providers that start programs, read local files or call other hosts would escape these rules.
 PROVIDERS = frozenset(f"{host}/hashicorp/{name}" for host in HOSTS for name in ("aws", "archive", "random"))
 REFUSED_TYPES = ("aws_iam_openid_connect_provider",)
+ALEXA = "alexa-connectedhome.amazon.com"  # IAM has no condition for the skill ID when a permission is added
 # Attribute with the name that is unique in the account, for each type that has one.
 NAMES = {
     "aws_cloudwatch_dashboard": "dashboard_name", "aws_cloudwatch_event_bus": "name", "aws_cloudwatch_log_group": "name",
@@ -121,6 +122,11 @@ def check_plan(shown, prefix, repository_id, others):
             if (parent, value) in owners:
                 problems.append(f"{address}: {value} belongs to repository {owners[parent, value]}")
         after, unknown = change.get("after") or {}, change.get("after_unknown") or {}
+        if kind == "aws_lambda_permission" and "create" in actions and after.get("principal") == ALEXA:
+            if unknown.get("event_source_token"):
+                problems.append(f"{address}: event_source_token is only known after apply, so the skill cannot be checked")
+            elif not after.get("event_source_token"):
+                problems.append(f"{address}: event_source_token must have the skill ID, or any Alexa skill could call the function")
         if {"create", "update"} & set(actions) and ("tags_all" in after or unknown.get("tags_all")):
             tags = after.get("tags_all") or {}
             if unknown.get("tags_all") is True:
