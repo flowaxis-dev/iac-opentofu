@@ -4,13 +4,15 @@ The rules live in the FlowAxis workflow, so a consumer cannot leave them out. Th
 mistakes and collisions between repositories. They are not the last line: code of the root runs with
 the credentials of the job, so the IAM policies of the central roles repeat the rules that matter.
 """
+from fnmatch import fnmatchcase
 import json
 import re
 import subprocess
 import tempfile
 
 TAG = "flowaxis:repo"
-APP_TAG = "flowaxis:app"  # on a runtime role, the runtime ceiling opens the resources with this name
+PREFIX_TAG = "flowaxis:prefix"  # the runtime ceiling opens what has it to every application of the prefix
+APP_TAG = "flowaxis:app"  # on a runtime role, the runtime ceiling opens the logs and writable values with this name
 HOSTS = ("registry.opentofu.org", "registry.terraform.io")
 # Providers that start programs, read local files or call other hosts would escape these rules.
 PROVIDERS = frozenset(f"{host}/hashicorp/{name}" for host in HOSTS for name in ("aws", "archive", "random"))
@@ -33,6 +35,20 @@ REFERENCES = {
     "secret_id": "aws_secretsmanager_secret", "table_name": "aws_dynamodb_table", "topic_arn": "aws_sns_topic",
     "user_pool_id": "aws_cognito_user_pool",
 }
+# The same, for types that name the other resource in an attribute of their own.
+MORE_REFERENCES = {
+    "aws_cloudwatch_event_bus_policy": {"event_bus_name": "aws_cloudwatch_event_bus"},
+    "aws_cloudwatch_event_permission": {"event_bus_name": "aws_cloudwatch_event_bus"},
+    "aws_sns_topic_policy": {"arn": "aws_sns_topic"},
+}
+# What a repository may add to a resource of another one. The item it adds is its own, by ID and ARN.
+ADDITIONS = {
+    "aws_apigatewayv2_api_mapping": "api_id", "aws_apigatewayv2_integration": "api_id", "aws_apigatewayv2_route": "api_id",
+    "aws_sns_topic_subscription": "topic_arn",
+}
+APIS = ("aws_apigatewayv2_api", "aws_api_gateway_rest_api")
+INVOKE = "execute-api:invoke"  # has neither a tag nor a name in the ARN, so IAM cannot limit it to the prefix
+EVERY_API = re.compile(r"arn:[^:]+:iam::aws:policy/(AdministratorAccess|AmazonAPIGatewayInvokeFullAccess|PowerUserAccess)")
 
 
 def subject(repository_id):
@@ -90,28 +106,78 @@ def targets(kind, change):
     found = set()
     for values in (change.get("before") or {}, change.get("after") or {}):
         found |= {(kind, values.get(key)) for key in ("id", "arn", NAMES.get(kind, "id"))}
-        found |= {(parent, values.get(key)) for key, parent in REFERENCES.items()}
+        found |= {(parent, values.get(key)) for key, parent in REFERENCES.items() if ADDITIONS.get(kind) != key}
+        found |= {(parent, values.get(key)) for key, parent in MORE_REFERENCES.get(kind, {}).items()}
     found.add((kind, (change.get("importing") or {}).get("id")))
     return {(parent, value) for parent, value in found if isinstance(value, str) and value}
+
+
+def listed(value):
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def invoked(document):
+    """What a policy lets its role call: API IDs, and whole ARNs where the ID is open."""
+    for statement in listed(json.loads(document).get("Statement")):
+        def names(key):
+            return any(fnmatchcase(INVOKE, pattern.lower()) for pattern in listed(statement.get(key)))
+        if statement.get("Effect") != "Allow" or not (names("Action") if "Action" in statement else not names("NotAction")):
+            continue
+        if "Resource" not in statement:
+            yield "NotResource"
+        for arn in listed(statement.get("Resource")):
+            parts = (arn.split(":", 5) + ["*"] * 5)[:6]  # AWS completes a short ARN with wildcards
+            if fnmatchcase("execute-api", parts[2]):
+                api = parts[5].split("/")[0]
+                yield api if re.fullmatch(r"[a-z0-9]+", api) else arn
+
+
+def check_calls(kind, after, apis):
+    """Refuse a policy that opens an API which is not known to belong to the prefix."""
+    documents = [after.get("policy")] if kind in ("aws_iam_policy", "aws_iam_role_policy") else []
+    managed = listed(after.get("policy_arn")) + listed(after.get("policy_arns"))
+    if kind == "aws_iam_role":
+        documents = [item.get("policy") for item in listed(after.get("inline_policy"))]
+        managed = listed(after.get("managed_policy_arns"))
+    for document in filter(None, documents):
+        try:
+            for api in invoked(document):
+                if api not in apis:
+                    yield (f"execute-api:Invoke on {api}, which is no API in the registries of this prefix. Name each API by its ID, "
+                           "and run the pipeline of the repository that owns it first")
+        except (ValueError, AttributeError, TypeError):
+            yield "the policy cannot be read"
+    if kind.startswith("aws_iam_"):
+        yield from (f"{arn} opens the APIs of every prefix" for arn in managed if isinstance(arn, str) and EVERY_API.fullmatch(arn))
 
 
 def check_plan(shown, prefix, repository_id, others):
     """Refuse a plan that reaches outside of its repository. others maps repository IDs to registries."""
     problems = [f"{address}: provisioners are not allowed" for address in
                 provisioners(shown.get("configuration", {}).get("root_module", {}))]
-    owners, apps = {}, {}
+    owners, apps, apis = {}, {}, set()
     for owner, registry in others.items():
         for item in registry["resources"]:
             for key in ("id", "arn", "name"):
                 if item.get(key):
                     owners[item["type"], item[key]] = owner
+            if item["type"] in APIS:
+                apis.add(item.get("id"))
             if item.get("app"):
                 apps[item["app"]] = owner
     pipeline, own = protected(prefix), subject(repository_id)
-    for item in shown.get("resource_changes", []):
+    changes = shown.get("resource_changes", [])
+    for item in changes:
+        if item["type"] in APIS and item.get("mode") != "data":
+            apis |= {(item["change"].get(side) or {}).get("id") for side in ("before", "after")}
+    for item in changes:
         address, kind, change = item["address"], item["type"], item["change"]
         actions = change["actions"]
-        if actions == ["read"] or (actions == ["no-op"] and not change.get("importing")):
+        if actions == ["read"]:
+            continue
+        # Also without a change: on creation, a policy with the ID of a new API is only known after apply.
+        problems += [f"{address}: {problem}" for problem in check_calls(kind, change.get("after") or {}, apis)]
+        if actions == ["no-op"] and not change.get("importing"):
             continue
         if kind in REFUSED_TYPES:
             problems.append(f"{address}: {kind} belongs to the access stack")
@@ -131,8 +197,9 @@ def check_plan(shown, prefix, repository_id, others):
             tags = after.get("tags_all") or {}
             if unknown.get("tags_all") is True:
                 problems.append(f"{address}: the tags are only known after apply, so {TAG} cannot be checked")
-            elif tags.get(TAG) != own:
-                problems.append(f"{address}: the tag {TAG} must be {own}")
+            else:
+                problems += [f"{address}: the tag {key} must be {value}" for key, value in ((TAG, own), (PREFIX_TAG, prefix))
+                             if tags.get(key) != value]
             if kind == "aws_iam_role" and tags.get(APP_TAG) in apps:
                 problems.append(f"{address}: {APP_TAG} {tags[APP_TAG]} belongs to repository {apps[tags[APP_TAG]]}")
     return list(dict.fromkeys(problems))

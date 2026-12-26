@@ -49,7 +49,7 @@ Two workflows reach real infrastructure. `plan.yml` shows a plan and changes not
     needs: target
     if: needs.target.outputs.operation == 'plan'
     permissions: {contents: read, id-token: write}
-    uses: flowaxis-dev/iac-opentofu/.github/workflows/plan.yml@v3
+    uses: flowaxis-dev/iac-opentofu/.github/workflows/plan.yml@v3.2.0
     with:
       enabled: ${{ needs.target.outputs.enabled == 'true' }}
       environment: ${{ needs.target.outputs.environment }}
@@ -78,16 +78,31 @@ What a run does:
 
 ### What the control step refuses
 
-- A resource that is in the registry of another repository, by ID, ARN or name, also as the target of a permission, a policy or an import.
+- A resource that is in the registry of another repository, by ID, ARN or name, also as the target of a permission, a policy or an import. What a repository may add to a resource of another is listed in [Use what another repository owns](#use-what-another-repository-owns).
+- A policy that lets a role call an API (`execute-api:Invoke`) that is not in a registry of the prefix. Wildcards in the API ID count as such, also in a statement with `Action: "*"`, and so do the AWS managed policies `AdministratorAccess`, `PowerUserAccess` and `AmazonAPIGatewayInvokeFullAccess`.
 - A runtime role with the tag `flowaxis:app` of an application of another repository.
 - The roles, policies, buckets and OIDC provider of the pipeline.
-- A taggable resource without `flowaxis:repo = repository_id:<ID>`. The workflow gives this tag to the AWS provider, so the root needs no change.
+- A taggable resource without `flowaxis:repo = repository_id:<ID>` and `flowaxis:prefix = <prefix>`. The workflow gives these tags to the AWS provider, so the root needs no change.
 - A new permission for an Alexa Smart Home skill (`alexa-connectedhome.amazon.com`) without `event_source_token`, the skill ID. IAM has no condition for it when the permission is added.
 - Provisioners, and providers other than `hashicorp/aws`, `hashicorp/archive` and `hashicorp/random`.
 
 A consumer cannot remove the step, because it lives in this workflow and the roles trust only this file at a FlowAxis tag. It is not the last line: the HCL runs in the same job as the credentials, and a hostile expression could read them. The four IAM locks in `flowaxis-dev/bootstrap` hold in that case, and its README lists what they do not cover.
 
 The registry knows only what went through this workflow. Something made by hand, or by a repository that has not run `v3` yet, collides only when AWS refuses the name.
+
+### Use what another repository owns
+
+Applications of the same prefix and account use the resources of each other without a list or an approval. Read the settings with a `data` block, and name the resource in the policy of your own runtime role. What the runtime roles may do is in [Shared use](https://github.com/flowaxis-dev/bootstrap/blob/main/cfn/README.md#shared-use), and needs `bootstrap` `v8.2`.
+
+A repository may also add these to a resource of another. Each addition belongs to the one that made it, and nobody else can change it:
+
+- `aws_apigatewayv2_route`, `aws_apigatewayv2_integration` and `aws_apigatewayv2_api_mapping` in an HTTP API. The owner of the API sets `auto_deploy = true` in its stage.
+- `aws_sns_topic_subscription` on a topic.
+- `aws_cloudwatch_event_rule` on an event bus.
+
+Changing or deleting the resource itself, its policy, stage or authorizer is refused. Roles and policies are never shared: each application has its own.
+
+Call this workflow as `@v3.2.0`: the tag `v3` stays at the first version. The owner has to run it at `v3.2` once before others can use its Cognito, CloudFront or functions without the prefix in the name, because that run adds `flowaxis:prefix`. Its API must be in the registry for others to call it. A policy that names an API created in the same plan is only known after apply, so the next run checks it.
 
 ### Setup and use
 

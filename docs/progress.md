@@ -50,3 +50,7 @@ The account test of the custom subject was skipped by decision of the owner. The
 ## 2026-12-26 · Core pin
 
 The Core reusable workflows in this repository are pinned to the commit of v2.1.0, `f1f4c97c6bd4cab9e2c6f4884ad33e305330a731`. Verified by the pull request checks only. No cloud qualification.
+
+## 2026-12-26 · Shared use
+
+By decision of the owner, applications of a prefix use the resources of each other, and only roles and policies stay per application. `tools/control.py` accepts routes, integrations, domain mappings and subscriptions in resources of other repositories and keeps each addition with its creator. It requires the new tag `flowaxis:prefix`, refuses policies on the event bus and topic of another repository, and refuses `execute-api:Invoke` on an API that no registry of the prefix has, because IAM cannot limit that action to a prefix. Unit tests cover each case and what stays refused, with hand-written plans. The integration suite confirmed the two default tags with the real AWS provider 5.100.0 against moto. Nothing ran in a real account, and no shared HTTP API was created.

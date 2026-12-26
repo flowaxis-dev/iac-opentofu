@@ -146,8 +146,8 @@ resource "aws_sns_topic" "one" {
                        "arn": f"arn:aws:sns:us-east-1:{ACCOUNT}:fx-api"}, self.registry()["resources"])
         state = self.session(1).state()
         tags = {r["type"]: r["instances"][0]["attributes"]["tags_all"] for r in state["resources"]}
-        self.assertEqual(tags, {"aws_sns_topic": {control.TAG: f"repository_id:{self.repository}"},
-                                "aws_cloudwatch_log_group": {"team": "a", control.TAG: f"repository_id:{self.repository}"}})
+        both = {control.TAG: f"repository_id:{self.repository}", control.PREFIX_TAG: "fx"}
+        self.assertEqual(tags, {"aws_sns_topic": both, "aws_cloudwatch_log_group": {"team": "a", **both}})
         # Another repository with the same root wants the same names.
         owner, self.repository = self.repository, "77"
         with self.assertRaisesRegex(ValueError, "nothing was changed"):

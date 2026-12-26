@@ -161,6 +161,7 @@ def main(arguments=None):
     backend = [f"bucket={bucket}", f"key={control.state_key(repository)}", f"region={region}", "encrypt=true", "use_lockfile=true"]
     values = variables(account, environ.get("PASSPHRASE", ""), environ.get("INPUTS", ""), artifact)
     values[f"TF_AWS_DEFAULT_TAGS_{control.TAG}"] = control.subject(repository)
+    values[f"TF_AWS_DEFAULT_TAGS_{control.PREFIX_TAG}"] = prefix
     with tempfile.TemporaryDirectory() as folder:
         tofu = Tofu(target(args.checkout, args.directory), backend, values, Path(folder) / "data")
         tofu.init()
