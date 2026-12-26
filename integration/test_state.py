@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -17,14 +18,16 @@ import urllib.error
 import urllib.request
 
 from tests.test_deploy import ENCRYPTION, ONE, ROOT, SECRET
-from tools import deploy
-from tools.deploy import Tofu, digest, variables
+from tools import control, deploy
+from tools.deploy import Tofu, variables
 
+REPOSITORY = Path(__file__).resolve().parents[1]
 PORT = 5055
 ENDPOINT = f"http://localhost:{PORT}"
-BUCKET = "fx-tofu-state-123456789012-us-east-1"
+ACCOUNT = "123456789012"
+BUCKET = f"fx-tofu-state-{ACCOUNT}-us-east-1"
 FAKE = dict(AWS_ACCESS_KEY_ID="test", AWS_SECRET_ACCESS_KEY="test", AWS_REGION="us-east-1",
-            AWS_ENDPOINT_URL_S3=ENDPOINT, AWS_ENDPOINT_URL_STS=ENDPOINT)
+            AWS_ENDPOINT_URL_S3=ENDPOINT, AWS_ENDPOINT_URL_STS=ENDPOINT, AWS_ENDPOINT_URL=ENDPOINT)
 
 
 def http(method, path, body=None):
@@ -45,7 +48,7 @@ class StateTests(unittest.TestCase):
     def setUpClass(cls):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "GITHUB_"))}
         cls.enterClassContext(patch.dict(os.environ, {**clean, **FAKE}, clear=True))
-        cls.enterClassContext(patch.object(deploy, "KEEP", deploy.KEEP + ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_STS")))
+        cls.enterClassContext(patch.object(deploy, "KEEP", deploy.KEEP + ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL", "TF_CLI_CONFIG_FILE")))
         server = subprocess.Popen(["moto_server", "-H", "127.0.0.1", "-p", str(PORT)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(server.wait)
@@ -63,7 +66,8 @@ class StateTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.saved = self.base / "tofu.plan"
-        self.key = f"{self.id().rpartition('.')[2].replace('_', '-')}/tofu.tfstate"
+        self.repository = str(1000 + sum(self.id().encode()))
+        self.key = control.state_key(self.repository)
         (self.base / "src/infra").mkdir(parents=True)
         self.write("a")
 
@@ -72,60 +76,108 @@ class StateTests(unittest.TestCase):
         (self.base / "src/infra/main.tf").write_text(text)
 
     def stage(self, name, **changes):
-        env = dict(STATE_BUCKET=BUCKET, STATE_KEY=self.key, ACCOUNT_ID="123456789012", PASSPHRASE=SECRET,
-                   INPUTS=json.dumps({"private": {"word": "private-word"}}), **changes)
-        with patch.dict(os.environ, env), redirect_stdout(io.StringIO()):
-            deploy.main([name, str(self.base / "src"), "infra", str(self.saved)])
+        env = {**dict(PREFIX="fx", ACCOUNT_ID=ACCOUNT, GITHUB_REPOSITORY_ID=self.repository, PASSPHRASE=SECRET, PROJECT="api", APP="api",
+                   GITHUB_SHA="a" * 40, GITHUB_RUN_ID="1", INPUTS=json.dumps({"private": {"word": "private-word"}})), **changes}
+        out = io.StringIO()
+        with patch.dict(os.environ, env), redirect_stdout(out):
+            deploy.main([name, str(self.base / "src"), "infra"])
+        return out.getvalue()
+
+    def registry(self, repository=None):
+        return json.loads(http("GET", f"{BUCKET}/{control.registry_key(repository or self.repository)}") or "null")
 
     def state(self, suffix=""):
         return http("GET", f"{BUCKET}/{self.key}{suffix}")
 
     def session(self, number):
         backend = [f"bucket={BUCKET}", f"key={self.key}", "region=us-east-1", "encrypt=true", "use_lockfile=true"]
-        values = variables("123456789012", SECRET, json.dumps({"private": {"word": "private-word"}}), "")
+        values = variables(ACCOUNT, SECRET, json.dumps({"private": {"word": "private-word"}}), "")
         tofu = Tofu(self.base / "src/infra", backend, values, self.base / f"data{number}", wait="1s")
         tofu.init()
         return tofu
 
-    def test_plan_is_applied_once_with_encrypted_state(self):
-        self.stage("plan", ARTIFACT='{"key": "a"}')
+    def test_plan_deploy_register_and_destroy(self):
+        self.assertIn("terraform_data.one", self.stage("plan"))
         self.assertIsNone(self.state())
-        approved = digest(self.saved)
-        self.stage("apply", PLAN_SHA256=approved)
+        self.assertIn("Applied", self.stage("deploy"))
         after = self.state()
         self.assertIn(b"encrypted_data", after)
         self.assertNotIn(b"private-word", after)
         self.assertIsNone(self.state(".tflock"))
-        with self.assertRaisesRegex(ValueError, "apply failed"):
-            self.stage("apply", PLAN_SHA256=approved)
+        self.stage("register")
+        self.assertEqual([r["address"] for r in self.registry()["resources"]], ["terraform_data.one"])
+        self.assertNotIn("private-word", json.dumps(self.registry()))
+        self.assertIn("DESTROYS", self.stage("plan", DESTROY="true"))
         self.assertEqual(self.state(), after)
+        with self.assertRaisesRegex(ValueError, "new ZIP"):
+            self.stage("deploy", DESTROY="true", ARTIFACT="{}")
+        self.assertIn("Destroyed", self.stage("deploy", DESTROY="true"))
+        self.stage("register")
+        self.assertEqual(self.registry()["resources"], [])
+        self.assertIn("Nothing to destroy", self.stage("deploy", DESTROY="true"))
 
-    def test_changed_receipt_is_refused(self):
-        self.stage("plan", ARTIFACT='{"key": "a"}')
-        approved = digest(self.saved)
-        (self.base / "artifact.json").write_text('{"key": "b"}')
-        with self.assertRaisesRegex(ValueError, "approved digest"):
-            self.stage("apply", PLAN_SHA256=approved)
-        self.assertIsNone(self.state())
+    def test_real_provider_tags_everything_and_respects_other_repositories(self):
+        """The AWS provider against moto, which is too shallow for a whole Lambda function."""
+        root = self.base / "src/infra"
+        shutil.copy(REPOSITORY / "examples/aws-lambda/infra/.terraform.lock.hcl", root)
+        body = """
+provider "aws" {
+  allowed_account_ids = [var.target_account]
+}
+resource "aws_cloudwatch_log_group" "one" {
+  name = "/aws/lambda/api"
+  tags = { team = "a" }
+}
+resource "aws_sns_topic" "one" {
+  name = "fx-api"
+}
+"""
+        text = (ROOT % (ENCRYPTION, body)).replace('backend "local" {}', """backend "s3" {}
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "= 5.100.0"
+    }
+  }""")
+        (root / "main.tf").write_text(text)
+        self.stage("deploy")
+        self.stage("register")
+        self.assertIn({"address": "aws_sns_topic.one", "type": "aws_sns_topic", "name": "fx-api", "id": f"arn:aws:sns:us-east-1:{ACCOUNT}:fx-api",
+                       "arn": f"arn:aws:sns:us-east-1:{ACCOUNT}:fx-api"}, self.registry()["resources"])
+        state = self.session(1).state()
+        tags = {r["type"]: r["instances"][0]["attributes"]["tags_all"] for r in state["resources"]}
+        self.assertEqual(tags, {"aws_sns_topic": {control.TAG: f"repository_id:{self.repository}"},
+                                "aws_cloudwatch_log_group": {"team": "a", control.TAG: f"repository_id:{self.repository}"}})
+        # Another repository with the same root wants the same names.
+        owner, self.repository = self.repository, "77"
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.stage("deploy")
+        self.assertIsNone(http("GET", f"{BUCKET}/{control.state_key('77')}"))
+        self.repository = owner
+        # A root cannot replace the tag with the one of another repository.
+        (root / "main.tf").write_text(text.replace('team = "a"', '"flowaxis:repo" = "repository_id:77"'))
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.stage("deploy")
+        self.assertIn("Destroyed", self.stage("deploy", DESTROY="true"))
 
     def test_held_lock_blocks_apply(self):
-        self.stage("plan")
+        self.session(9).plan(self.saved)
         lock = json.dumps({"ID": "other", "Operation": "OperationTypeApply", "Who": "other", "Version": "1.11.8",
                            "Created": "2026-01-01T00:00:00Z", "Info": "", "Path": ""}).encode()
         http("PUT", f"{BUCKET}/{self.key}.tflock", lock)
         with redirect_stdout(io.StringIO()) as out, self.assertRaisesRegex(ValueError, "apply failed"):
-            self.session(0).apply(self.saved, digest(self.saved))
+            self.session(0).apply(self.saved)
         self.assertIn("lock", out.getvalue().lower())
         self.assertIsNone(self.state())
         self.assertEqual(self.state(".tflock"), lock)
 
     def test_parallel_applies_have_one_winner(self):
-        self.stage("plan")
-        approved, sessions = digest(self.saved), [self.session(n) for n in range(3)]
+        self.session(9).plan(self.saved)
+        sessions = [self.session(n) for n in range(3)]
 
         def attempt(tofu):
             try:
-                tofu.apply(self.saved, approved)
+                tofu.apply(self.saved)
                 return True
             except ValueError:
                 return False
