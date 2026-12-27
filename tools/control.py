@@ -17,7 +17,12 @@ HOSTS = ("registry.opentofu.org", "registry.terraform.io")
 # Providers that start programs, read local files or call other hosts would escape these rules.
 PROVIDERS = frozenset(f"{host}/hashicorp/{name}" for host in HOSTS for name in ("aws", "archive", "random"))
 CLOSED = "is refused by the Apply role, because one action both closes and opens a bucket. New buckets already block public access"
+SHARED = "has no owner tag, so the pipeline cannot create it. Use {}, as modules/static-site does"
 REFUSED_TYPES = {
+    "aws_cloudfront_cache_policy": SHARED.format("a managed cache policy"),
+    "aws_cloudfront_origin_access_control": SHARED.format("the one of the prefix, from the variable site_access_control"),
+    "aws_cloudfront_origin_request_policy": SHARED.format("a managed origin request policy"),
+    "aws_cloudfront_response_headers_policy": SHARED.format("a managed response headers policy or a CloudFront function"),
     "aws_iam_openid_connect_provider": "belongs to the access stack",
     "aws_rolesanywhere_trust_anchor": "decides which certificates enter the account, so an administrator creates it with trust-anchor.yaml",
     "aws_s3_bucket_acl": CLOSED, "aws_s3_bucket_ownership_controls": CLOSED, "aws_s3_bucket_public_access_block": CLOSED,
@@ -25,6 +30,7 @@ REFUSED_TYPES = {
 ALEXA = "alexa-connectedhome.amazon.com"  # IAM has no condition for the skill ID when a permission is added
 # Attribute with the name that is unique in the account, for each type that has one.
 NAMES = {
+    "aws_cloudfront_function": "name",
     "aws_cloudwatch_dashboard": "dashboard_name", "aws_cloudwatch_event_bus": "name", "aws_cloudwatch_log_group": "name",
     "aws_cloudwatch_metric_alarm": "alarm_name", "aws_dynamodb_table": "name", "aws_ecr_repository": "name",
     "aws_iam_policy": "name", "aws_iam_role": "name", "aws_lambda_function": "function_name",
@@ -415,6 +421,15 @@ def read_others(bucket, repository_id, call=aws):
             except (ValueError, KeyError, TypeError):
                 warnings.append(f"the registry of repository {match[1]} is not valid and was ignored")
     return found, warnings
+
+
+def read_own(bucket, repository_id, call=aws):
+    """The registry that this repository wrote before, or an empty one."""
+    with tempfile.NamedTemporaryFile() as body:
+        done = call("get-object", "--bucket", bucket, "--key", registry_key(repository_id), body.name)
+        if done.returncode and "NoSuchKey" not in done.stderr:
+            raise failure("reading the registry of this repository", done)
+        return {} if done.returncode else json.loads(body.read())
 
 
 def write_registry(bucket, data, call=aws):

@@ -18,7 +18,8 @@ import urllib.error
 import urllib.request
 
 from tests.test_deploy import ENCRYPTION, ONE, ROOT, SECRET
-from tools import control, deploy
+from tests.test_site import digest, pack
+from tools import control, deploy, site
 from tools.deploy import Tofu, variables
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -26,7 +27,7 @@ PORT = 5055
 ENDPOINT = f"http://localhost:{PORT}"
 ACCOUNT = "123456789012"
 BUCKET = f"fx-tofu-state-{ACCOUNT}-us-east-1"
-FAKE = dict(AWS_ACCESS_KEY_ID="test", AWS_SECRET_ACCESS_KEY="test", AWS_REGION="us-east-1",
+FAKE = dict(AWS_ACCESS_KEY_ID="test", AWS_SECRET_ACCESS_KEY="test", AWS_REGION="us-east-1", AWS_DEFAULT_REGION="us-east-1",
             AWS_ENDPOINT_URL_S3=ENDPOINT, AWS_ENDPOINT_URL_STS=ENDPOINT, AWS_ENDPOINT_URL=ENDPOINT)
 
 
@@ -159,6 +160,81 @@ resource "aws_sns_topic" "one" {
         with self.assertRaisesRegex(ValueError, "nothing was changed"):
             self.stage("deploy")
         self.assertIn("Destroyed", self.stage("deploy", DESTROY="true"))
+
+    def test_static_site_from_the_first_deploy_to_the_destroy(self):
+        """The real provider and the AWS CLI against moto. The distribution itself is not here."""
+        def cli(*arguments):
+            done = control.aws(*arguments, service="cloudfront")
+            self.assertEqual(done.returncode, 0, done.stderr)
+        cli("create-origin-access-control", "--origin-access-control-config",
+            "Name=fx-site,SigningProtocol=sigv4,SigningBehavior=always,OriginAccessControlOriginType=s3")
+        root, artifacts, bucket = self.base / "src/infra", f"fx-artifacts-{ACCOUNT}-us-east-1", f"fx-web-site-{ACCOUNT}"
+        shutil.copy(REPOSITORY / "examples/aws-static-site/infra/.terraform.lock.hcl", root)
+        http("PUT", artifacts)
+        self.assertEqual(control.aws("put-bucket-versioning", "--bucket", artifacts, "--versioning-configuration", "Status=Enabled").returncode, 0)
+        body = """
+provider "aws" {
+  allowed_account_ids = [var.target_account]
+}
+variable "artifact" { type = map(string) }
+variable "site_access_control" { type = string }
+resource "aws_s3_bucket" "this" {
+  bucket = "%s"
+  lifecycle {
+    ignore_changes = [tags, tags_all] # moto forgets the tags of a new bucket
+  }
+}
+resource "terraform_data" "router" {
+  input = [var.artifact.sha256_base64, var.site_access_control]
+}
+output "site" {
+  value = {
+    bucket   = aws_s3_bucket.this.bucket
+    release  = replace(replace(trimsuffix(var.artifact.sha256_base64, "="), "+", "-"), "/", "_")
+    artifact = var.artifact
+    files    = ["index.html"]
+  }
+  depends_on = [terraform_data.router]
+}
+""" % bucket
+        (root / "main.tf").write_text((ROOT % (ENCRYPTION, body)).replace('backend "local" {}', """backend "s3" {}
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.23"
+    }
+  }"""))
+
+        def publish(word):
+            path = self.base / f"{word}.zip"
+            path.write_bytes(pack({"index.html": word, f"main-{word.upper()}2345.js": word}))
+            done = control.aws("put-object", "--bucket", artifacts, "--key", path.name, "--body", str(path))
+            return {"bucket": artifacts, "key": path.name, "version_id": json.loads(done.stdout)["VersionId"], "sha256_base64": digest(path.read_bytes())}
+
+        def deploy_site(**changes):
+            text = self.stage("deploy", SERVICE="static-site", **changes)
+            self.stage("register", SERVICE="static-site")
+            return text, self.registry()["site"]["current"]
+        one, two = publish("aaaa"), publish("bbbb")
+        text, live = deploy_site(ARTIFACT=json.dumps(one))
+        self.assertIn("uploaded 2 new files", text)
+        self.assertEqual(live, one)
+        self.assertEqual(http("GET", f"{bucket}/releases/{site.release(one)}/index.html"), b"aaaa")
+        self.assertEqual(deploy_site(ARTIFACT=json.dumps(two))[1], two)
+        self.assertEqual(http("GET", f"{bucket}/shared/main-AAAA2345.js"), b"aaaa")
+        text, live = deploy_site(ROLLBACK="true")
+        self.assertIn("uploaded 0 new files", text)
+        self.assertEqual(live, one)
+        text, live = deploy_site()
+        self.assertIn("No changes", text)
+        self.assertEqual(live, one)
+        self.assertEqual(deploy_site(ROLLBACK="true")[1], two)
+        with self.assertRaisesRegex(ValueError, "without a new ZIP"):
+            self.stage("deploy", SERVICE="static-site", ROLLBACK="true", ARTIFACT=json.dumps(one))
+        self.assertIn("deleted 4 files", self.stage("deploy", SERVICE="static-site", DESTROY="true"))
+        self.stage("register", SERVICE="static-site")
+        self.assertNotIn("site", self.registry())
+        self.assertIsNone(http("GET", bucket))
 
     def test_held_lock_blocks_apply(self):
         self.session(9).plan(self.saved)

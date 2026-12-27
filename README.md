@@ -49,7 +49,7 @@ Two workflows reach real infrastructure. `plan.yml` shows a plan and changes not
     needs: target
     if: needs.target.outputs.operation == 'plan'
     permissions: {contents: read, id-token: write}
-    uses: flowaxis-dev/iac-opentofu/.github/workflows/plan.yml@v3.2.0
+    uses: flowaxis-dev/iac-opentofu/.github/workflows/plan.yml@v3.4.0
     with:
       enabled: ${{ needs.target.outputs.enabled == 'true' }}
       environment: ${{ needs.target.outputs.environment }}
@@ -58,6 +58,7 @@ Two workflows reach real infrastructure. `plan.yml` shows a plan and changes not
       prefix: ${{ needs.target.outputs.prefix }}
       project: ${{ needs.target.outputs.project }}
       app: ${{ needs.target.outputs.app }}
+      service: ${{ needs.target.outputs.service }}
       working-directory: ${{ needs.target.outputs.infra-directory }}
       destroy: ${{ needs.target.outputs.destroy == 'true' }}
     secrets:
@@ -65,7 +66,7 @@ Two workflows reach real infrastructure. `plan.yml` shows a plan and changes not
       TOFU_INPUTS: ${{ secrets.TOFU_INPUTS }}
 ```
 
-`deploy.yml` takes the same inputs and `artifact`, the receipt of `lambda-publish.yml` in `flowaxis-dev/cloud-aws`. Without a receipt it keeps the ZIP that is in the state. The complete caller, with both workflows, is `examples/delivery/workflow.yml` in `flowaxis-dev/core`.
+`deploy.yml` takes the same inputs and `artifact`, the receipt of `lambda-publish.yml` in `flowaxis-dev/cloud-aws`. Without a receipt it keeps the ZIP that is in the state. For a static site it also takes `rollback`, see [Deliver a static site](#deliver-a-static-site). The complete caller, with both workflows, is `examples/delivery/workflow.yml` in `flowaxis-dev/core`.
 
 What a run does:
 
@@ -89,6 +90,7 @@ What a run does:
 - A role that trusts IAM Roles Anywhere without `aws:SourceArn` set to whole ARNs of trust anchors with the tag of this repository, or without a condition on the certificate (`aws:PrincipalTag/x509...`). A role that already exists without them is refused too.
 - An `aws_rolesanywhere_profile` with a role that is not in the same root, and any `aws_rolesanywhere_trust_anchor`. An administrator creates the anchor.
 - `aws_s3_bucket_public_access_block`, `aws_s3_bucket_ownership_controls` and `aws_s3_bucket_acl`. The Apply role refuses them, because one action both closes and opens a bucket. New buckets already block public access and ACLs.
+- `aws_cloudfront_origin_access_control`, and cache, origin request and response headers policies of CloudFront. They have no tag, so nothing would tell who owns them. Use the managed ones and the origin access control of the prefix.
 - Provisioners, and providers other than `hashicorp/aws`, `hashicorp/archive` and `hashicorp/random`.
 
 A consumer cannot remove the step, because it lives in this workflow and the roles trust only this file at a FlowAxis tag. It is not the last line: the HCL runs in the same job as the credentials, and a hostile expression could read them. The four IAM locks in `flowaxis-dev/bootstrap` hold in that case, and its README lists what they do not cover.
@@ -108,6 +110,41 @@ A repository may also add these to a resource of another. Each addition belongs 
 Changing or deleting the resource itself, its policy, stage or authorizer is refused. Roles and policies are never shared: each application has its own.
 
 Call this workflow as `@v3.2.0`: the tag `v3` stays at the first version. The owner has to run it at `v3.2` once before others can use its Cognito, CloudFront or functions without the prefix in the name, because that run adds `flowaxis:prefix`. Its API must be in the registry for others to call it. A policy that names an API created in the same plan is only known after apply, so the next run checks it.
+
+### A root without a function
+
+A root needs neither a function nor a site. `app` is then only a label that has to pass the validation of the input: use the name of the application. Do not declare the variable `artifact`: OpenTofu ignores what a root does not declare. The message about the missing ZIP can be ignored, and the actions `terraform-plan` and `terraform` do everything.
+
+A root that declares `artifact` needs one deploy with a receipt first, `lambda-deploy` or `site-deploy`. After that the workflow finds the live receipt by itself: in the function, or in the output `site` of a static site.
+
+### Deliver a static site
+
+`modules/static-site` creates a private bucket behind CloudFront, and `examples/aws-static-site` calls it. From another repository its `source` is `git::https://github.com/flowaxis-dev/iac-opentofu.git//modules/static-site?ref=v3.4.0`. With `service: static-site` the deploy workflow also moves the files. Needs `bootstrap` `v8.4` and the receipt of `site-publish.yml` in `flowaxis-dev/cloud-aws` `v7.1`.
+
+How a version goes live:
+
+1. The plan passes the control step. The output `site` must name a bucket of this root, use the receipt of the run, and list files that exist in the ZIP.
+2. The Apply role downloads the ZIP by version, checks its SHA-256 and creates the files under `releases/<release>/`. `<release>` is the digest of the ZIP. Files with a hash in their name go to `shared/` once for all versions, so a page that is already open still finds its chunks. Nothing is overwritten.
+3. The apply publishes the router, a CloudFront function with the release in its code. That is the switch. The distribution does not change.
+
+Nobody invalidates anything: the router changes the address before the cache looks it up, so each version has its own entries. In the first deploy the bucket does not exist yet, so the files come right after the apply, and the site answers 403 until then.
+
+**Rollback.** `rollback: true` makes the version before the live one live again, without a build. The registry keeps both receipts, so a second rollback returns to the newer one. The rest of the root is applied from the current commit. The action `terraform` keeps the version that is live. To go further back, revert in Git and deploy.
+
+What to know before using it:
+
+- **The variables `artifact` and `site_access_control` come from the workflow.** The second is the ID of the origin access control `<prefix>-site`, which the access stack creates once for the prefix. The bucket policy only lets the own distribution read, so other sites of the prefix cannot use it to get in.
+- **The root must have the output `site`**, as in the example.
+- **`fallback` answers every address without a dot that is not in `pages`**, for the routes of a single-page application. An address with a dot is a file, and a missing file answers 403.
+- **Headers come from a function**, `content_security_policy` and `headers`, because an own response headers policy is refused. CloudFront does not run it when the origin answers 400 or more, and API routes keep the headers of the API.
+- **Browsers revalidate HTML on every visit and keep hashed files for a year.** A name counts as hashed with 8 characters `A-Z0-9` or 16 to 20 hexadecimal ones before the extension, and at least one letter among them. The same name with other content stops the deploy.
+- **Old versions stay in the bucket.** Nothing deletes them until `infra.destroy`, which empties the bucket first.
+- **Changing `app` or `prefix` replaces the bucket**, and S3 does not delete one with files. Create a second site instead.
+- Each function has a limit of 10 KB, so about 200 `pages`.
+
+**APIs on the same origin.** `api_routes` sends a path to an HTTP API, also one of [another repository of the prefix](#use-what-another-repository-owns): read its address with `data "aws_apigatewayv2_api"`, as in the example. No permission is needed for that, because CloudFront calls the public address. The API gets the whole path, every header but `Host`, and is never cached. Its own authorizer still decides who may call it.
+
+**Own domain.** CloudFront reads certificates only in `us-east-1`. The root may set `region = "us-east-1"` in the certificate, as in the example, or use a second `provider "aws"` with an alias: the tags reach both. A new domain takes two deploys, first the certificate and then `aliases`, because its DNS record is made outside. Route 53 and WAF stay out of the pipeline by decision: a DNS zone and a web ACL are shared by several applications and have no owner in this model.
 
 ### Keep backups that nobody can delete
 
@@ -130,14 +167,14 @@ What to know before using it:
 - The repository must ask GitHub for the subject `repository_id:<ID>` and have the environments `sandbox` and `prod`. See `docs/pipeline-v2.md` in `flowaxis-dev/core`.
 - The root declares `backend "s3" {}` and enforces encryption of state and plan. A root without that block or with a plain-text plan is refused.
 - Keep `TOFU_ENCRYPTION_PASSPHRASE` somewhere safe outside GitHub too. Without it the encrypted state cannot be read.
-- The workflow sets the variables `target_account`, `encryption_passphrase` and `artifact`. `TOFU_INPUTS` is a JSON object with any other private variable.
+- The workflow sets the variables `target_account`, `encryption_passphrase`, `artifact` and `site_access_control`. `TOFU_INPUTS` is a JSON object with any other private variable.
 - One change runs at a time per environment, and the S3 lock file also covers runs outside this workflow.
-- A run refuses a commit that is no longer the newest one of its branch, so re-running an old run cannot roll back a newer deployment. Revert in Git instead.
+- A run refuses a commit that is no longer the newest one of its branch, so re-running an old run cannot roll back a newer deployment. Revert in Git instead, or use `rollback` for a static site.
 - If apply fails, fix the cause and run it again. It makes a new plan from the current state.
-- A bucket with objects, or any resource with its own deletion protection, still stops a destroy.
+- A bucket with objects other than the files of a static site, or any resource with its own deletion protection, still stops a destroy.
 
 ### Migrate from `v2`
 
 `v2` keeps working with the roles of `<prefix>-app-<app>`. To move, follow [Migrate to v8](https://github.com/flowaxis-dev/bootstrap/blob/main/cfn/README.md#migrate-to-v8): an administrator copies the state once to the new key, and the first plan must show only the new tag. The inputs `plan-role`, `apply-role`, `state-bucket`, `state-prefix`, `approved-plan`, `approved-run` and `allow-destroy` no longer exist.
 
-`modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`. `modules/protected-bucket` is in [Keep backups that nobody can delete](#keep-backups-that-nobody-can-delete).
+`modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`. `modules/static-site` is in [Deliver a static site](#deliver-a-static-site), and `modules/protected-bucket` in [Keep backups that nobody can delete](#keep-backups-that-nobody-can-delete).

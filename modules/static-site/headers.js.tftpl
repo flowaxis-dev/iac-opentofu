@@ -1,0 +1,10 @@
+// Viewer response. A response headers policy has no owner tag, so the pipeline may not create one. A function has.
+var headers = ${jsonencode(headers)};
+
+function handler(event) {
+  var response = event.response;
+  for (var name in headers) {
+    response.headers[name] = { value: headers[name] };
+  }
+  return response;
+}

@@ -28,9 +28,13 @@ on:
         type: string
         required: true
       app:
-        description: Function name. It picks the published ZIP when the state has several functions.
+        description: Name of the function or of the site. With several functions in the state, it picks the published ZIP. Any other root uses it as a label.
         type: string
         required: true
+      service:
+        description: deployment.service from pipeline.yaml. static-site moves the files of the ZIP to the bucket of the site.
+        type: string
+        default: lambda
       working-directory:
         type: string
         default: infra
@@ -39,9 +43,13 @@ on:
         type: boolean
         default: false
       artifact:
-        description: JSON receipt from lambda-publish. Empty keeps the ZIP that the state already has.
+        description: JSON receipt from lambda-publish or site-publish. Empty keeps the ZIP that the state already has, if any.
         type: string
         default: ''
+      rollback:
+        description: Return a static site to the version before the live one. It needs no artifact.
+        type: boolean
+        default: false
     secrets:
       TOFU_ENCRYPTION_PASSPHRASE:
         description: At least 32 characters. Protects the state and the saved plan.
@@ -71,6 +79,8 @@ jobs:
       APP: ${{ inputs.app }}
       DIRECTORY: ${{ inputs.working-directory }}
       DESTROY: ${{ inputs.destroy }}
+      SERVICE: ${{ inputs.service }}
+      ROLLBACK: ${{ inputs.rollback }}
     steps:
       - name: Validate inputs
         run: |
@@ -81,6 +91,7 @@ jobs:
           check prefix "$PREFIX" '^[a-z][a-z0-9-]{1,11}$'
           check project "$PROJECT" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
           check app "$APP" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'
+          check service "$SERVICE" '^(lambda|static-site)$'
           case "$ENVIRONMENT:$GITHUB_REF" in
             prod:refs/heads/main|sandbox:refs/heads/release/*) ;;
             *) echo "main delivers to prod and release/** to sandbox"; exit 1 ;;
