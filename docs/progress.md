@@ -66,3 +66,7 @@ The owner approved this with the wide permissions of `bootstrap` `v8.3`. `tools/
 Verified: unit tests for each refusal with hand-written plans, and the mocked tests of the example. A plan of the module with the real AWS provider 6.75.0 passed the control step, and was refused with another owner of the anchor and with `COMPLIANCE`. Against moto, without the profile, which moto does not have, the module applied and the second plan was empty, also with ABAC on. moto drops the tags of `CreateBucket`, so they were set by hand there. The bucket policy was evaluated offline with the model of `bootstrap`.
 
 Not verified: a real account, Access Analyzer, a login with a certificate, and the subject of the token in a bucket policy.
+
+## 2026-12-27 · Trust anchors next to other registries
+
+`v3.3.0` refused every trust in IAM Roles Anywhere with "the trust policy cannot be read" as soon as another repository of the prefix had a registry. In `check_plan`, the loop over the registries reused the name of the function that reads the owner of an anchor. It only refused too much and never let a foreign anchor through. The rules are unchanged. A unit test failed before the fix and now covers, with other registries present, an own anchor, a foreign one, one without a readable tag, a missing certificate condition and `COMPLIANCE`. Nothing ran in a real account.
