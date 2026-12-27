@@ -1,0 +1,10 @@
+// viewer_request_prelude of the root. An answer with a statusCode goes to the viewer. With anything else the request goes on.
+function prelude(event) {
+${code}
+}
+
+function handler(event) {
+  var answer = prelude(event);
+  return answer && answer.statusCode ? answer : route(event);
+}
+
