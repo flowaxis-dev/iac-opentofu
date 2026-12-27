@@ -69,6 +69,16 @@ variable "domain_ready" {
   default = false
 }
 
+# For an environment that is not public. Use a long random token of letters and digits, and give only its SHA-256 here.
+variable "access_token_sha256" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.access_token_sha256 == null || can(regex("^[0-9a-f]{64}$", var.access_token_sha256))
+    error_message = "Use the SHA-256 of the token in lowercase hexadecimal."
+  }
+}
+
 provider "aws" {
   region              = "sa-east-1"
   allowed_account_ids = [var.target_account]
@@ -105,6 +115,9 @@ module "site" {
     { path = "/shop/api/*", domain_name = trimprefix(data.aws_apigatewayv2_api.shared.api_endpoint, "https://") },
     { path = "/shop/auth/*", domain_name = trimprefix(data.aws_apigatewayv2_api.shared.api_endpoint, "https://") },
   ]
+
+  viewer_request_prelude = var.access_token_sha256 == null ? null : templatefile("${path.module}/gate.js.tftpl", { sha256 = var.access_token_sha256 })
+  redirects              = { "/terms" = "/legal/terms" }
 
   aliases         = var.domain_ready ? [var.domain] : []
   certificate_arn = var.domain_ready ? aws_acm_certificate.site[0].arn : null

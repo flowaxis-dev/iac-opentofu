@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,7 +14,8 @@ import zipfile
 
 from tools import control, site
 
-MODULE = Path(__file__).resolve().parents[1] / "modules/static-site"
+ROOT = Path(__file__).resolve().parents[1]
+MODULE, EXAMPLE = ROOT / "modules/static-site", ROOT / "examples/aws-static-site/infra"
 CHUNKS = ["main-ABCD2345.js", "assets/logo.0123456789abcdef0123.png", "a.0123456789abcdef.css"]
 PLAIN = ["favicon.ico", "report-20261227.png", "assets/i18n/pt.json", "main-ABCDEFG.js", "x-ABCD2345.pdf", "ABCD2345.js"]
 
@@ -178,18 +180,27 @@ class SiteTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs Node.js")
 class EdgeTests(unittest.TestCase):
-    def run_function(self, name, values, events):
-        code = (MODULE / f"{name}.js.tftpl").read_text(encoding="utf-8")
+    def render(self, path, values):
+        code = path.read_text(encoding="utf-8")
         for key, value in values.items():
-            code = code.replace("${jsonencode(%s)}" % key, json.dumps(value))
+            code = code.replace("${jsonencode(%s)}" % key, json.dumps(value)).replace("${%s}" % key, str(value))
         self.assertNotIn("${", code)
+        return code
+
+    def run_code(self, code, events):
         code += f"\nconsole.log(JSON.stringify({json.dumps(events)}.map(handler)));"
         return json.loads(subprocess.run(["node", "-"], input=code, capture_output=True, text=True, check=True).stdout)
 
-    def route(self, *addresses):
-        values = {"release": "R", "pages": ["/legal/terms"], "fallback": "index.csr.html"}
-        found = self.run_function("router", values, [{"request": {"uri": uri}} for uri in addresses])
-        return [item["uri"] for item in found]
+    def router(self, handler="handler", redirects=None):
+        return self.render(MODULE / "router.js.tftpl", {"handler": handler, "release": "R", "pages": ["/legal/terms"],
+                                                        "fallback": "index.csr.html", "redirects": redirects or {}})
+
+    def guarded(self, prelude, code):
+        return self.render(MODULE / "prelude.js.tftpl", {"code": prelude}) + code
+
+    def route(self, *addresses, redirects=None):
+        found = self.run_code(self.router(redirects=redirects), [{"request": {"uri": uri}} for uri in addresses])
+        return [item["uri"] if "uri" in item else (item["statusCode"], item["headers"]["location"]["value"]) for item in found]
 
     def test_the_router_and_the_upload_agree(self):
         names = CHUNKS + PLAIN
@@ -202,8 +213,43 @@ class EdgeTests(unittest.TestCase):
                                                              "index.csr.html", "index.csr.html", ".well-known/x")])
 
     def test_headers_keep_the_others(self):
-        found = self.run_function("headers", {"headers": {"x-frame-options": "DENY"}}, [{"response": {"headers": {"etag": {"value": "1"}}}}])
+        code = self.render(MODULE / "headers.js.tftpl", {"headers": {"x-frame-options": "DENY"}})
+        found = self.run_code(code, [{"response": {"headers": {"etag": {"value": "1"}}}}])
         self.assertEqual(found, [{"headers": {"etag": {"value": "1"}, "x-frame-options": {"value": "DENY"}}}])
+
+    def test_redirects(self):
+        moved = {"/old": "/legal/terms", "/shop/old.html": "https://shop.example.com/?from=old", "/main-ABCD2345.js": "/new.js"}
+        self.assertEqual(self.route("/old", "/old/", "/shop/old.html", "/main-ABCD2345.js", "/older", "/constructor", redirects=moved),
+                         [(301, "/legal/terms"), (301, "/legal/terms"), (301, "https://shop.example.com/?from=old"), (301, "/new.js"),
+                          "/releases/R/index.csr.html", "/releases/R/index.csr.html"])
+
+    def test_the_prelude_runs_before_the_router_and_the_api(self):
+        prelude = "if (event.request.uri === '/no') return { statusCode: 403 };\nif (event.request.uri === '/go') return event.request;\n// end"
+        events = [{"request": {"uri": uri}} for uri in ("/no", "/go", "/old", "/legal/terms")]
+        site_code = self.guarded(prelude, self.router("route", {"/no": "/x", "/old": "/x"}))
+        blocked, continued, moved, page = self.run_code(site_code, events)
+        self.assertEqual(blocked, {"statusCode": 403})
+        self.assertEqual(continued["uri"], "/releases/R/index.csr.html")  # returning the request does not skip the router
+        self.assertEqual(moved["statusCode"], 301)
+        self.assertEqual(page["uri"], "/releases/R/legal/terms/index.html")
+        api_code = self.guarded(prelude, self.render(MODULE / "api.js", {}))
+        self.assertEqual(self.run_code(api_code, events), [{"statusCode": 403}, *({"uri": uri} for uri in ("/go", "/old", "/legal/terms"))])
+
+    def test_the_gate_of_the_example(self):
+        prelude = self.render(EXAMPLE / "gate.js.tftpl", {"sha256": hashlib.sha256(b"token").hexdigest()})
+        code = self.guarded(prelude, self.render(MODULE / "api.js", {}))
+
+        def ask(query=None, cookie=None):
+            values = [{"access": {"value": value}} if value else {} for value in (query, cookie)]
+            return self.run_code(code, [{"request": {"uri": "/api", "querystring": values[0], "cookies": values[1]}}])[0]
+        self.assertEqual([ask()["statusCode"], ask(cookie="other")["statusCode"], ask(query="other")["statusCode"]], [403] * 3)
+        entered = ask(query="token")
+        self.assertEqual((entered["statusCode"], entered["headers"]["location"]["value"], entered["cookies"]["access"]["value"]), (302, "/", "token"))
+        self.assertRegex(entered["cookies"]["access"]["attributes"], "Secure; HttpOnly")
+        self.assertEqual(ask(cookie="token"), {"uri": "/api", "querystring": {}, "cookies": {}})  # the API does not see the token
+
+    def test_without_a_prelude_the_router_is_the_handler(self):
+        self.assertEqual(re.findall(r"^function (\w+)", self.router(), re.M), ["handler"])
 
 
 if __name__ == "__main__":
