@@ -78,7 +78,7 @@ What a run does:
 
 ### What the control step refuses
 
-- A resource that is in the registry of another repository, by ID, ARN or name, also as the target of a permission, a policy or an import. What a repository may add to a resource of another is listed in [Use what another repository owns](#use-what-another-repository-owns).
+- A resource that is in the registry of another repository, by ID, ARN or name, also as the target of a permission, a policy or an import. Some IDs repeat between repositories, such as the stage `$default` or the `statement_id` of a Lambda permission. Those types, in `SCOPED` of `tools/control.py`, count together with their parent, as the `key` of the registry: API and stage, function and statement. What a repository may add to a resource of another is listed in [Use what another repository owns](#use-what-another-repository-owns).
 - A policy that lets a role call an API (`execute-api:Invoke`) that is not in a registry of the prefix. Wildcards in the API ID count as such, also in a statement with `Action: "*"`, and so do the AWS managed policies `AdministratorAccess`, `PowerUserAccess` and `AmazonAPIGatewayInvokeFullAccess`.
 - A runtime role with the tag `flowaxis:app` of an application of another repository.
 - The roles, policies, buckets and OIDC provider of the pipeline.

@@ -41,6 +41,29 @@ MORE_REFERENCES = {
     "aws_cloudwatch_event_permission": {"event_bus_name": "aws_cloudwatch_event_bus"},
     "aws_sns_topic_policy": {"arn": "aws_sns_topic"},
 }
+# Types whose ID repeats: it is only unique together with these attributes. The last one may be empty.
+SCOPED = {
+    "aws_apigatewayv2_stage": ("api_id", "name"),
+    "aws_appautoscaling_policy": ("service_namespace", "resource_id", "scalable_dimension", "name"),
+    "aws_autoscaling_lifecycle_hook": ("autoscaling_group_name", "name"),
+    "aws_autoscaling_policy": ("autoscaling_group_name", "name"),
+    "aws_autoscaling_schedule": ("autoscaling_group_name", "scheduled_action_name"),
+    "aws_cloudwatch_log_account_policy": ("policy_type", "policy_name"),
+    "aws_cloudwatch_log_metric_filter": ("log_group_name", "name"),
+    "aws_cloudwatch_log_stream": ("log_group_name", "name"),
+    "aws_elastic_beanstalk_application_version": ("application", "name"),
+    "aws_elastic_beanstalk_configuration_template": ("application", "name"),
+    "aws_iam_group_membership": ("group", "name"),
+    "aws_iam_policy_attachment": ("policy_arn", "name"),
+    "aws_lambda_permission": ("function_name", "statement_id", "qualifier"),
+    "aws_opensearchserverless_access_policy": ("type", "name"),
+    "aws_opensearchserverless_lifecycle_policy": ("type", "name"),
+    "aws_opensearchserverless_security_policy": ("type", "name"),
+    "aws_s3_bucket_object": ("bucket", "key"), "aws_s3_object": ("bucket", "key"), "aws_s3_object_copy": ("bucket", "key"),
+    "aws_service_discovery_instance": ("service_id", "instance_id"),
+    "aws_ses_event_destination": ("configuration_set_name", "name"),
+    "aws_ses_receipt_rule": ("rule_set_name", "name"),
+}
 # What a repository may add to a resource of another one. The item it adds is its own, by ID and ARN.
 ADDITIONS = {
     "aws_apigatewayv2_api_mapping": "api_id", "aws_apigatewayv2_integration": "api_id", "aws_apigatewayv2_route": "api_id",
@@ -101,11 +124,35 @@ def protected(prefix):
     }
 
 
+def function(name):
+    """The bare name of a function, which may also be given as an ARN or with a qualifier."""
+    return re.sub(r"^.*\bfunction:([^:]+).*$", r"\1", name) if isinstance(name, str) else name
+
+
+def scoped(kind, values):
+    """What identifies a resource whose ID repeats. None for other types, and while a part is unknown."""
+    parts = [function(values.get(key)) if key == "function_name" else values.get(key) for key in SCOPED.get(kind, ())]
+    return "|".join(part or "" for part in parts) if parts and all(parts[:-1]) else None
+
+
+def claims(item):
+    """The values by which a resource in a registry belongs to its repository."""
+    kind = item["type"]
+    if not kind.startswith("aws_"):
+        return []  # random and archive have nothing in the account, and every random_password has the ID "none"
+    if kind not in SCOPED:
+        return [item.get(key) for key in ("id", "arn", "name")]
+    # Registries from before v3.3 have no key. There the ARN, or the check of the parent, takes its place.
+    known = item.get("key") or item.get("arn") or set(SCOPED[kind]) & set(REFERENCES)
+    return [item.get("key"), item.get("arn")] if known else [item.get("id")]
+
+
 def targets(kind, change):
     """(type, value) for the resource itself and for the resources that it changes or uses."""
     found = set()
     for values in (change.get("before") or {}, change.get("after") or {}):
         found |= {(kind, values.get(key)) for key in ("id", "arn", NAMES.get(kind, "id"))}
+        found |= {(kind, scoped(kind, values)), ("aws_lambda_function", function(values.get("function_name")))}
         found |= {(parent, values.get(key)) for key, parent in REFERENCES.items() if ADDITIONS.get(kind) != key}
         found |= {(parent, values.get(key)) for key, parent in MORE_REFERENCES.get(kind, {}).items()}
     found.add((kind, (change.get("importing") or {}).get("id")))
@@ -158,9 +205,7 @@ def check_plan(shown, prefix, repository_id, others):
     owners, apps, apis = {}, {}, set()
     for owner, registry in others.items():
         for item in registry["resources"]:
-            for key in ("id", "arn", "name"):
-                if item.get(key):
-                    owners[item["type"], item[key]] = owner
+            owners |= {(item["type"], value): owner for value in claims(item) if value}
             if item["type"] in APIS:
                 apis.add(item.get("id"))
             if item.get("app"):
@@ -217,7 +262,7 @@ def registry(state, repository_id, project, commit, run):
             if "index_key" in instance:
                 address += f"[{json.dumps(instance['index_key'])}]"
             entry = {"address": address, "type": item["type"], "id": values.get("id"), "arn": values.get("arn"),
-                     "name": values.get(NAMES.get(item["type"], ""))}
+                     "name": values.get(NAMES.get(item["type"], "")), "key": scoped(item["type"], values)}
             if item["type"] == "aws_iam_role":
                 entry["app"] = (values.get("tags_all") or {}).get(APP_TAG)
             resources.append({k: v for k, v in entry.items() if v})

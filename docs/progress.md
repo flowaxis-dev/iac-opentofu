@@ -51,6 +51,10 @@ The account test of the custom subject was skipped by decision of the owner. The
 
 The Core reusable workflows in this repository are pinned to the commit of v2.1.0, `f1f4c97c6bd4cab9e2c6f4884ad33e305330a731`. Verified by the pull request checks only. No cloud qualification.
 
+## 2026-12-27 · IDs that repeat
+
+The control step refused to change, delete or forget a stage `$default` or a Lambda permission when another repository had registered the same ID. 22 types with such an ID now count together with their parent, and the registry keeps that as `key`. The list comes from reading how the AWS provider sets the ID of each resource (source of 2026-12-23). Values of `random` and `archive` no longer have an owner: every `random_password` has the ID `none`. A function is also recognized by an ARN or a qualified name. Registries without `key` keep working: the ARN or the check of the parent decides, and for types without either the ID still does until the owner runs this version. Verified with unit tests and hand-written plans. Nothing ran in a real account.
+
 ## 2026-12-26 · Shared use
 
 By decision of the owner, applications of a prefix use the resources of each other, and only roles and policies stay per application. `tools/control.py` accepts routes, integrations, domain mappings and subscriptions in resources of other repositories and keeps each addition with its creator. It requires the new tag `flowaxis:prefix`, refuses policies on the event bus and topic of another repository, and refuses `execute-api:Invoke` on an API that no registry of the prefix has, because IAM cannot limit that action to a prefix. Unit tests cover each case and what stays refused, with hand-written plans. The integration suite confirmed the two default tags with the real AWS provider 5.100.0 against moto. Nothing ran in a real account, and no shared HTTP API was created.
