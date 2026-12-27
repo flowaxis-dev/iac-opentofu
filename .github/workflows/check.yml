@@ -26,7 +26,7 @@ jobs:
   infra:
     strategy:
       matrix:
-        example: [aws-bucket, aws-lambda]
+        example: [aws-bucket, aws-lambda, aws-retention]
     permissions:
       contents: read
     uses: ./.github/workflows/infra.yml

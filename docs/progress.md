@@ -51,6 +51,18 @@ The account test of the custom subject was skipped by decision of the owner. The
 
 The Core reusable workflows in this repository are pinned to the commit of v2.1.0, `f1f4c97c6bd4cab9e2c6f4884ad33e305330a731`. Verified by the pull request checks only. No cloud qualification.
 
+## 2026-12-27 · IDs that repeat
+
+The control step refused to change, delete or forget a stage `$default` or a Lambda permission when another repository had registered the same ID. 22 types with such an ID now count together with their parent, and the registry keeps that as `key`. The list comes from reading how the AWS provider sets the ID of each resource (source of 2026-12-23). Values of `random` and `archive` no longer have an owner: every `random_password` has the ID `none`. A function is also recognized by an ARN or a qualified name. Registries without `key` keep working: the ARN or the check of the parent decides, and for types without either the ID still does until the owner runs this version. Verified with unit tests and hand-written plans. Nothing ran in a real account.
+
 ## 2026-12-26 · Shared use
 
 By decision of the owner, applications of a prefix use the resources of each other, and only roles and policies stay per application. `tools/control.py` accepts routes, integrations, domain mappings and subscriptions in resources of other repositories and keeps each addition with its creator. It requires the new tag `flowaxis:prefix`, refuses policies on the event bus and topic of another repository, and refuses `execute-api:Invoke` on an API that no registry of the prefix has, because IAM cannot limit that action to a prefix. Unit tests cover each case and what stays refused, with hand-written plans. The integration suite confirmed the two default tags with the real AWS provider 5.100.0 against moto. Nothing ran in a real account, and no shared HTTP API was created.
+
+## 2026-12-27 · Protected retention
+
+The owner approved this with the wide permissions of `bootstrap` `v8.3`. `tools/control.py` now refuses Object Lock in `COMPLIANCE`, trusts in IAM Roles Anywhere without an own anchor and a certificate, profiles with roles of another root, trust anchors, and the three bucket resources that the Apply role refuses anyway. The owner of an anchor comes from its tag, read with the AWS CLI. The register step turns on ABAC in the buckets of the repository, so that the IAM lock by owner reaches them, and only warns when it cannot. `modules/protected-bucket` and `examples/aws-retention` are new.
+
+Verified: unit tests for each refusal with hand-written plans, and the mocked tests of the example. A plan of the module with the real AWS provider 6.75.0 passed the control step, and was refused with another owner of the anchor and with `COMPLIANCE`. Against moto, without the profile, which moto does not have, the module applied and the second plan was empty, also with ABAC on. moto drops the tags of `CreateBucket`, so they were set by hand there. The bucket policy was evaluated offline with the model of `bootstrap`.
+
+Not verified: a real account, Access Analyzer, a login with a certificate, and the subject of the token in a bucket policy.
