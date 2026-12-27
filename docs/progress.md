@@ -70,3 +70,13 @@ Not verified: a real account, Access Analyzer, a login with a certificate, and t
 ## 2026-12-27 · Trust anchors next to other registries
 
 `v3.3.0` refused every trust in IAM Roles Anywhere with "the trust policy cannot be read" as soon as another repository of the prefix had a registry. In `check_plan`, the loop over the registries reused the name of the function that reads the owner of an anchor. It only refused too much and never let a foreign anchor through. The rules are unchanged. A unit test failed before the fix and now covers, with other registries present, an own anchor, a foreign one, one without a readable tag, a missing certificate condition and `COMPLIANCE`. Nothing ran in a real account.
+
+## 2026-12-27 · Static sites
+
+The owner asked for static sites with the model of the functions: central roles, a receipt, plan and apply as the only door. `modules/static-site` and `examples/aws-static-site` are new. `tools/site.py` uploads the files of the receipt with the Apply role, `deploy.yml` got `service` and `rollback`, and the registry keeps the live and the previous receipt. The control step refuses the CloudFront resources without an owner tag. `plan.yml` and `deploy.yml` without `service` behave as before.
+
+The switch is the code of a CloudFront function and not the origin path of the distribution. The function changes the address before the cache lookup, so no invalidation is needed, and hashed files can stay shared between versions.
+
+Verified: unit tests, the edge functions in Node.js against the same names as the upload, and the mocked tests of the example. Against moto, with the real AWS provider 6.75.0 and the AWS CLI, a site went through first deploy, second version, rollback, repeated run, rollback to the newer version and destroy. A plan of the whole module with the real provider passed the control step. The root against moto has no distribution, and it ignores the tags of the bucket, which moto drops.
+
+Not verified: a real account, CloudFront itself, how long a switch takes at the edge, and the size of a real Angular build.

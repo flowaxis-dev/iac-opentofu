@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from tools import control
+from tools import control, site
 from tools.infra import clean, messages, report, target
 from tools.validate import check_sources
 
@@ -26,7 +26,7 @@ def variables(account, passphrase, inputs, artifact):
     values = json.loads(inputs or "{}")
     if not isinstance(values, dict):
         raise ValueError("TOFU_INPUTS must be a JSON object")
-    reserved = {"target_account", "encryption_passphrase", "artifact"} & set(values)
+    reserved = {"target_account", "encryption_passphrase", "artifact", "site_access_control"} & set(values)
     if reserved:
         raise ValueError("TOFU_INPUTS sets reserved names: " + ", ".join(sorted(reserved)))
     values.update(target_account=account, encryption_passphrase=passphrase)
@@ -36,7 +36,7 @@ def variables(account, passphrase, inputs, artifact):
 
 
 def receipt(state, bucket, app):
-    """The published ZIP that the function runs now, so that only lambda-deploy publishes a new one."""
+    """The published ZIP that is live now, so that only lambda-deploy and site-deploy publish a new one."""
     found = {}
     for item in state.get("resources", []):
         if item["mode"] == "managed" and item["type"] == "aws_lambda_function":
@@ -156,30 +156,40 @@ def main(arguments=None):
     prefix, account, region = environ["PREFIX"], environ["ACCOUNT_ID"], environ["AWS_REGION"]
     repository, destroy = environ["GITHUB_REPOSITORY_ID"], environ.get("DESTROY") == "true"
     bucket, artifact = f"{prefix}-tofu-state-{account}-{region}", environ.get("ARTIFACT", "")
-    if destroy and artifact:
+    artifacts = f"{prefix}-artifacts-{account}-{region}"
+    static, rollback = environ.get("SERVICE") == "static-site", environ.get("ROLLBACK") == "true"
+    if destroy and (artifact or rollback):
         raise ValueError("infra.destroy is true, so a new ZIP cannot be deployed")
+    if rollback and (artifact or not static):
+        raise ValueError("only a static site returns to its previous version, and without a new ZIP")
+    if rollback and args.stage == "deploy":
+        artifact = json.dumps(site.previous(control.read_own(bucket, repository), artifacts))
     backend = [f"bucket={bucket}", f"key={control.state_key(repository)}", f"region={region}", "encrypt=true", "use_lockfile=true"]
     values = variables(account, environ.get("PASSPHRASE", ""), environ.get("INPUTS", ""), artifact)
     values[f"TF_AWS_DEFAULT_TAGS_{control.TAG}"] = control.subject(repository)
     values[f"TF_AWS_DEFAULT_TAGS_{control.PREFIX_TAG}"] = prefix
+    if static:
+        values["TF_VAR_site_access_control"] = site.access_control(prefix)
     with tempfile.TemporaryDirectory() as folder:
         tofu = Tofu(target(args.checkout, args.directory), backend, values, Path(folder) / "data")
         tofu.init()
         state = tofu.state()
         if args.stage == "register":
             data = control.registry(state, repository, environ["PROJECT"], environ["GITHUB_SHA"], environ["GITHUB_RUN_ID"])
+            versions = site.history(state, control.read_own(bucket, repository)) if static else None
+            if versions:
+                data["site"] = versions
             control.write_registry(bucket, data)
             print(f"registered {len(data['resources'])} resources")
             for text in control.enforce_tags(state, tofu.root):
                 print(f"::warning::{clean(text)}")
             return
         if not artifact:
-            artifacts = f"{prefix}-artifacts-{account}-{region}"
-            current = receipt(state, artifacts, environ["APP"]) or ({"bucket": artifacts, **NO_ARTIFACT} if destroy else None)
+            current = (site.output(state).get("artifact") if static else receipt(state, artifacts, environ["APP"])) or ({"bucket": artifacts, **NO_ARTIFACT} if destroy else None)
             if current:
                 tofu.env["TF_VAR_artifact"] = json.dumps(current)
             else:
-                print("the state has no published ZIP yet: the first deploy of a function must be lambda-deploy")
+                print("the state has no published ZIP yet: a root with the variable artifact needs lambda-deploy or site-deploy first")
         others, warnings = control.read_others(bucket, repository)
         for text in warnings:
             print(f"::warning::{clean(text)}")
@@ -194,9 +204,31 @@ def main(arguments=None):
                 print(f"refused: {clean(text)}")
                 publish("GITHUB_STEP_SUMMARY", f"- **Refused:** {clean(text)}")
             raise ValueError("the plan reaches outside of this repository; nothing was changed")
-        if args.stage == "plan" or not found:
+        live, pending = None, False
+        if static and not destroy:
+            published = json.loads(tofu.env.get("TF_VAR_artifact", "{}"))
+            live, pending = site.planned(shown, published)
+        if args.stage == "plan" or not (found or live):
             return
-        tofu.apply(saved, destroy)
+        if live:
+            files = site.unpack(published, folder, live["files"])
+        elif static:
+            print(f"deleted {site.empty(state)} files of the site")
+
+        def upload():
+            print(f"uploaded {site.upload(files, live['bucket'], live['release'], repository)} new files to {live['bucket']}")
+
+        # The files come first, so that the switch only happens when the version is complete.
+        if live and not pending:
+            upload()
+        if found:
+            tofu.apply(saved, destroy)
+        if live and pending:
+            upload()
+        if live:
+            publish("GITHUB_STEP_SUMMARY", f"\nLive version: `{live['release']}`" + (" (rollback)" if rollback else ""))
+        if not found:
+            return
         done = "Destroyed. Nothing is left in the state." if destroy else "Applied. The next plan is empty."
         print(done)
         publish("GITHUB_STEP_SUMMARY", "\n" + done)
