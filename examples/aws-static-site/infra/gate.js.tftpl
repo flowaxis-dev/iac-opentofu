@@ -1,0 +1,16 @@
+// Opens the site only with a cookie, and /?access=<token> sets it. Only the SHA-256 of the token is in the code.
+var request = event.request;
+var valid = function (item) {
+  return item && require('crypto').createHash('sha256').update(item.value).digest('hex') === '${sha256}';
+};
+if (valid(request.querystring.access)) {
+  return {
+    statusCode: 302,
+    headers: { location: { value: '/' }, 'cache-control': { value: 'no-store' } },
+    cookies: { access: { value: request.querystring.access.value, attributes: 'Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=604800' } }
+  };
+}
+if (!valid(request.cookies.access)) {
+  return { statusCode: 403, headers: { 'cache-control': { value: 'no-store' } } };
+}
+delete request.cookies.access; // the API does not need it

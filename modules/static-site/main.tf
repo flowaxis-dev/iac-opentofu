@@ -98,6 +98,34 @@ variable "api_routes" {
   }
 }
 
+variable "viewer_request_prelude" {
+  description = "JavaScript that runs before the router and on every API route. It is the body of a function with the parameter event. Return an object with statusCode to answer, or nothing to go on."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.viewer_request_prelude == null || try(length(trimspace(var.viewer_request_prelude)) > 0 && !can(regex("function\\s+handler\\b|\\bhandler\\s*=", var.viewer_request_prelude)), false)
+    error_message = "Write the body of the function, without a function handler: the module has its own, and yours would never run."
+  }
+}
+
+variable "redirects" {
+  description = "Old address to new address, answered with 301. The old one is a path. The new one is a path or an https:// address."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition     = alltrue([for old in keys(var.redirects) : old == "/" || can(regex("^(/[^/?#\\s]+)+$", old))])
+    error_message = "Each old address starts with a slash, does not end with one, and has no query string."
+  }
+  validation {
+    condition     = alltrue([for new in values(var.redirects) : new == "/" || can(regex("^(/|https://)[^/\\s][^\\s]*$", new))])
+    error_message = "Each new address is a path that starts with one slash, or starts with https://."
+  }
+  validation {
+    condition     = alltrue([for new in values(var.redirects) : !contains(keys(var.redirects), new == "/" ? new : trimsuffix(split("?", split("#", new)[0])[0], "/"))])
+    error_message = "A new address must not be an old one too. Point each old address at the last one."
+  }
+}
+
 variable "aliases" {
   description = "Own domain names. They need certificate_arn."
   type        = list(string)
@@ -129,8 +157,15 @@ locals {
     "x-content-type-options"    = "nosniff"
     "x-frame-options"           = "DENY"
   }, var.headers, { "content-security-policy" = var.content_security_policy })
-  router        = templatefile("${path.module}/router.js.tftpl", { release = local.release, pages = var.pages, fallback = var.fallback })
+  # Whether there is a prelude is no secret, even if its text is.
+  guarded = nonsensitive(var.viewer_request_prelude != null)
+  prelude = local.guarded ? templatefile("${path.module}/prelude.js.tftpl", { code = var.viewer_request_prelude }) : ""
+  router = join("", [local.prelude, templatefile("${path.module}/router.js.tftpl", {
+    handler = local.guarded ? "route" : "handler", release = local.release, pages = var.pages, fallback = var.fallback, redirects = var.redirects
+  })])
+  api_code      = join("", [local.prelude, file("${path.module}/api.js")])
   headers_code  = templatefile("${path.module}/headers.js.tftpl", { headers = local.headers })
+  max_code      = 13652 # 10 KB in Base64, because length() counts characters and not bytes
   managed_cache = { optimized = "658327ea-f89d-4fab-a63d-7e88639e58f6", disabled = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" }
 }
 
@@ -172,8 +207,26 @@ resource "aws_cloudfront_function" "router" {
   publish = true
   lifecycle {
     precondition {
-      condition     = length(local.router) <= 10240
-      error_message = "CloudFront accepts functions of up to 10 KB. List fewer pages."
+      condition     = length(base64encode(local.router)) <= local.max_code
+      error_message = "CloudFront accepts functions of up to 10 KB. Shorten the prelude, the redirects or the pages."
+    }
+  }
+}
+
+# Without this the API routes would be outside a protection in the prelude.
+resource "aws_cloudfront_function" "api" {
+  count   = local.guarded && length(var.api_routes) > 0 ? 1 : 0
+  name    = "${local.name}-api"
+  runtime = "cloudfront-js-2.0"
+  comment = "Prelude of the API routes"
+  code    = local.api_code
+  publish = true
+  lifecycle {
+    # CloudFront does not delete a function in use: first the distribution lets go of it.
+    create_before_destroy = true
+    precondition {
+      condition     = length(base64encode(local.api_code)) <= local.max_code
+      error_message = "CloudFront accepts functions of up to 10 KB. Shorten the prelude."
     }
   }
 }
@@ -250,6 +303,13 @@ resource "aws_cloudfront_distribution" "this" {
       compress                 = true
       cache_policy_id          = local.managed_cache.disabled
       origin_request_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
+      dynamic "function_association" {
+        for_each = aws_cloudfront_function.api
+        content {
+          event_type   = "viewer-request"
+          function_arn = function_association.value.arn
+        }
+      }
     }
   }
 

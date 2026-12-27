@@ -80,3 +80,9 @@ The switch is the code of a CloudFront function and not the origin path of the d
 Verified: unit tests, the edge functions in Node.js against the same names as the upload, and the mocked tests of the example. Against moto, with the real AWS provider 6.75.0 and the AWS CLI, a site went through first deploy, second version, rollback, repeated run, rollback to the newer version and destroy. A plan of the whole module with the real provider passed the control step. The root against moto has no distribution, and it ignores the tags of the bucket, which moto drops.
 
 Not verified: a real account, CloudFront itself, how long a switch takes at the edge, and the size of a real Angular build.
+
+## 2026-12-27 · Prelude and redirects of static sites
+
+`modules/static-site` takes `viewer_request_prelude`, code of the application that runs before the router and, in a second function, on every API route, and `redirects`, answered with 301 by the router. The limit of 10 KB now counts bytes of the whole function, and no longer characters. Without a prelude there is no second function. An update to this version publishes the router once more, because its code has the list of redirects.
+
+Verified: the functions in Node.js, with the gate of the example, and the mocked tests of the module and of the example with OpenTofu 1.11.8 and the AWS provider 6.75.0. Not verified: CloudFront itself, which runs its own JavaScript engine, and a real account.

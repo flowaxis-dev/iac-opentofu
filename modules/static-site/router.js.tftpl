@@ -3,19 +3,23 @@
 var release = ${jsonencode(release)};
 var pages = ${jsonencode(pages)};
 var fallback = ${jsonencode(fallback)};
+var redirects = ${jsonencode(redirects)};
 // The same rule as in tools/site.py: a file with a hash in its name is kept once for all versions.
 var hashed = /[.-]([A-Z0-9]{8}|[0-9a-f]{16,20})\.(avif|css|gif|jpeg|jpg|js|mjs|otf|png|svg|ttf|wasm|webp|woff|woff2)$/;
 
-function handler(event) {
+function ${handler}(event) {
   var request = event.request;
   var uri = request.uri;
+  var page = uri.length > 1 && uri.endsWith('/') ? uri.slice(0, -1) : uri;
+  if (redirects[page]) {
+    return { statusCode: 301, statusDescription: 'Moved Permanently', headers: { location: { value: redirects[page] } } };
+  }
   var name = uri.slice(uri.lastIndexOf('/') + 1);
   var found = hashed.exec(name);
   if (found && /[A-Za-z]/.test(found[1])) {
     request.uri = '/shared' + uri;
     return request;
   }
-  var page = uri.length > 1 && uri.endsWith('/') ? uri.slice(0, -1) : uri;
   if (pages.includes(page)) {
     uri = (page === '/' ? '' : page) + '/index.html';
   } else if (name.indexOf('.') < 0 && !uri.startsWith('/.well-known/')) {
