@@ -264,13 +264,13 @@ def check_plan(shown, prefix, repository_id, others, owner=None):
     problems = [f"{address}: provisioners are not allowed" for address in
                 provisioners(shown.get("configuration", {}).get("root_module", {}))]
     owners, apps, apis = {}, {}, set()
-    for owner, registry in others.items():
+    for other, registry in others.items():
         for item in registry["resources"]:
-            owners |= {(item["type"], value): owner for value in claims(item) if value}
+            owners |= {(item["type"], value): other for value in claims(item) if value}
             if item["type"] in APIS:
                 apis.add(item.get("id"))
             if item.get("app"):
-                apps[item["app"]] = owner
+                apps[item["app"]] = other
     pipeline, own = protected(prefix), subject(repository_id)
     changes = shown.get("resource_changes", [])
     roles, profiles = set(), False

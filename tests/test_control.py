@@ -321,6 +321,17 @@ class Retention(PlanCase):
         self.refused("its trust anchor cannot be checked", unknown, profile())
         self.assertEqual(self.check(unknown), [])
 
+    def test_the_anchor_is_checked_next_to_other_registries(self):
+        name = {"aws:PrincipalTag/x509Subject/CN": "backup"}
+        others = {OTHER: {"resources": [{"type": "aws_sqs_queue", "id": "other", "name": "other"}]}, "77": {"resources": []}}
+        own = self.role({"ArnEquals": {"aws:SourceArn": self.ANCHOR}, "StringEquals": name})
+        self.assertEqual(self.check(own, others=others), [])
+        for arn, text in ((self.FOREIGN, "it has repository_id:1234"), (self.ANCHOR[:-1] + "3", "none that can be read")):
+            self.refused(text, self.role({"ArnEquals": {"aws:SourceArn": arn}, "StringEquals": name}), others=others)
+        self.refused("condition on the certificate", self.role({"ArnEquals": {"aws:SourceArn": self.ANCHOR}}), others=others)
+        self.refused("COMPLIANCE cannot be undone",
+                     change(self.LOCK, after={"rule": [{"default_retention": [{"mode": "COMPLIANCE"}]}]}), others=others)
+
     def test_the_owner_of_an_anchor(self):
         def answer(code, text):
             def call(*arguments, service):
