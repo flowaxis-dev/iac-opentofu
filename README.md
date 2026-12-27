@@ -75,6 +75,7 @@ What a run does:
 4. **Control step.** Refuses the plan, before any change, when it has one of the problems below.
 5. Applies exactly the saved plan and requires the next plan to be empty.
 6. Writes `repository_id:<ID>.resources.json`, even after a failed apply. It lists the address, type, ID, ARN and name of each resource, and no other value.
+7. Turns on the tags of its buckets for IAM (ABAC). S3 ignores `flowaxis:repo` without it, so until then only the control step separates the buckets of the repositories. It needs the AWS provider 6.23 or newer in `.terraform.lock.hcl` and `bootstrap` `v8.3`. Without one of them the run only warns.
 
 ### What the control step refuses
 
@@ -84,6 +85,10 @@ What a run does:
 - The roles, policies, buckets and OIDC provider of the pipeline.
 - A taggable resource without `flowaxis:repo = repository_id:<ID>` and `flowaxis:prefix = <prefix>`. The workflow gives these tags to the AWS provider, so the root needs no change.
 - A new permission for an Alexa Smart Home skill (`alexa-connectedhome.amazon.com`) without `event_source_token`, the skill ID. IAM has no condition for it when the permission is added.
+- Object Lock in `COMPLIANCE` mode, or in a mode that is only known after apply. Nobody can undo it, not even the root user, and IAM has no condition for the mode.
+- A role that trusts IAM Roles Anywhere without `aws:SourceArn` set to whole ARNs of trust anchors with the tag of this repository, or without a condition on the certificate (`aws:PrincipalTag/x509...`). A role that already exists without them is refused too.
+- An `aws_rolesanywhere_profile` with a role that is not in the same root, and any `aws_rolesanywhere_trust_anchor`. An administrator creates the anchor.
+- `aws_s3_bucket_public_access_block`, `aws_s3_bucket_ownership_controls` and `aws_s3_bucket_acl`. The Apply role refuses them, because one action both closes and opens a bucket. New buckets already block public access and ACLs.
 - Provisioners, and providers other than `hashicorp/aws`, `hashicorp/archive` and `hashicorp/random`.
 
 A consumer cannot remove the step, because it lives in this workflow and the roles trust only this file at a FlowAxis tag. It is not the last line: the HCL runs in the same job as the credentials, and a hostile expression could read them. The four IAM locks in `flowaxis-dev/bootstrap` hold in that case, and its README lists what they do not cover.
@@ -104,6 +109,22 @@ Changing or deleting the resource itself, its policy, stage or authorizer is ref
 
 Call this workflow as `@v3.2.0`: the tag `v3` stays at the first version. The owner has to run it at `v3.2` once before others can use its Cognito, CloudFront or functions without the prefix in the name, because that run adds `flowaxis:prefix`. Its API must be in the registry for others to call it. A policy that names an API created in the same plan is only known after apply, so the next run checks it.
 
+### Keep backups that nobody can delete
+
+`modules/protected-bucket` creates a bucket for a machine outside AWS, and `examples/aws-retention` calls it. The machine enters with a certificate through IAM Roles Anywhere and only adds objects. It cannot read, overwrite or delete.
+
+1. An administrator launches [`trust-anchor.yaml`](https://github.com/flowaxis-dev/bootstrap/blob/main/cfn/README.md#trust-anchors) with the ID of the repository.
+2. The root calls the module with the ARN of that anchor. The pipeline creates the bucket, the role and the profile.
+3. The machine runs `aws_signing_helper` with the outputs `trust_anchor_arn`, `profile_arn` and `role_arn`.
+
+What to know before using it:
+
+- **The mode is always `GOVERNANCE`.** The roles in `admin_arns` can lift it, and nobody else. Name a role that a person assumes with MFA.
+- **The bucket policy shuts everybody else out**, other pipelines and applications included. It recognizes the pipeline of this repository by the subject of its token, which nobody tested in AWS yet. If that fails, the pipeline is refused, and a role in `admin_arns` fixes the policy.
+- **Every upload needs `If-None-Match: *`**, also the call that completes a multipart upload. Without it the upload is refused, because it could cover an older object.
+- **The bucket, its policy and its lock have `prevent_destroy`.** `infra.destroy` stops at the plan.
+- **Do not tag the bucket with `put-bucket-tagging`.** With ABAC on, S3 accepts only `TagResource` and `UntagResource`. The provider already uses them.
+
 ### Setup and use
 
 - The repository must ask GitHub for the subject `repository_id:<ID>` and have the environments `sandbox` and `prod`. See `docs/pipeline-v2.md` in `flowaxis-dev/core`.
@@ -119,4 +140,4 @@ Call this workflow as `@v3.2.0`: the tag `v3` stays at the first version. The ow
 
 `v2` keeps working with the roles of `<prefix>-app-<app>`. To move, follow [Migrate to v8](https://github.com/flowaxis-dev/bootstrap/blob/main/cfn/README.md#migrate-to-v8): an administrator copies the state once to the new key, and the first plan must show only the new tag. The inputs `plan-role`, `apply-role`, `state-bucket`, `state-prefix`, `approved-plan`, `approved-run` and `allow-destroy` no longer exist.
 
-`modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`.
+`modules/lambda-runtime` creates an ARM64 `provided.al2023` function from the publish receipt, with zero reserved concurrency by default. See `examples/aws-lambda`. `modules/protected-bucket` is in [Keep backups that nobody can delete](#keep-backups-that-nobody-can-delete).

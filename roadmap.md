@@ -11,5 +11,6 @@
 - In review — Lambda example with the fixed boundary of `bootstrap` `v7`. Merged.
 - In review — Plan, apply and destroy in one run, state and registry by repository ID, and the control step. Next: tag as `v3` after `bootstrap` `v8`, then try the custom subject against an empty bucket in a real account before moving any state.
 - In review — Shared use between repositories of a prefix. Next: after the update of the access stack to `bootstrap` `v8.2`, add a route to an API of another repository in a real account.
+- In review — Protected retention: control rules, ABAC and `modules/protected-bucket`. Next: in a sandbox account, after the access stack is on `bootstrap` `v8.3`, apply the example, confirm an empty second plan, and try to read, overwrite and delete as the machine.
 
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.

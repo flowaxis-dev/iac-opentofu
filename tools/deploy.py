@@ -170,6 +170,8 @@ def main(arguments=None):
             data = control.registry(state, repository, environ["PROJECT"], environ["GITHUB_SHA"], environ["GITHUB_RUN_ID"])
             control.write_registry(bucket, data)
             print(f"registered {len(data['resources'])} resources")
+            for text in control.enforce_tags(state, tofu.root):
+                print(f"::warning::{clean(text)}")
             return
         if not artifact:
             artifacts = f"{prefix}-artifacts-{account}-{region}"

@@ -54,3 +54,11 @@ The Core reusable workflows in this repository are pinned to the commit of v2.1.
 ## 2026-12-26 · Shared use
 
 By decision of the owner, applications of a prefix use the resources of each other, and only roles and policies stay per application. `tools/control.py` accepts routes, integrations, domain mappings and subscriptions in resources of other repositories and keeps each addition with its creator. It requires the new tag `flowaxis:prefix`, refuses policies on the event bus and topic of another repository, and refuses `execute-api:Invoke` on an API that no registry of the prefix has, because IAM cannot limit that action to a prefix. Unit tests cover each case and what stays refused, with hand-written plans. The integration suite confirmed the two default tags with the real AWS provider 5.100.0 against moto. Nothing ran in a real account, and no shared HTTP API was created.
+
+## 2026-12-27 · Protected retention
+
+The owner approved this with the wide permissions of `bootstrap` `v8.3`. `tools/control.py` now refuses Object Lock in `COMPLIANCE`, trusts in IAM Roles Anywhere without an own anchor and a certificate, profiles with roles of another root, trust anchors, and the three bucket resources that the Apply role refuses anyway. The owner of an anchor comes from its tag, read with the AWS CLI. The register step turns on ABAC in the buckets of the repository, so that the IAM lock by owner reaches them, and only warns when it cannot. `modules/protected-bucket` and `examples/aws-retention` are new.
+
+Verified: unit tests for each refusal with hand-written plans, and the mocked tests of the example. A plan of the module with the real AWS provider 6.75.0 passed the control step, and was refused with another owner of the anchor and with `COMPLIANCE`. Against moto, without the profile, which moto does not have, the module applied and the second plan was empty, also with ABAC on. moto drops the tags of `CreateBucket`, so they were set by hand there. The bucket policy was evaluated offline with the model of `bootstrap`.
+
+Not verified: a real account, Access Analyzer, a login with a certificate, and the subject of the token in a bucket policy.
