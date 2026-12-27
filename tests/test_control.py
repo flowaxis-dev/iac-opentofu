@@ -253,6 +253,114 @@ class SharedUse(PlanCase):
         self.assertEqual(self.check(change("aws_iam_role_policy_attachment.a", after={"role": "r", "policy_arn": head + "AWSXRayDaemonWriteAccess"})), [])
 
 
+class Retention(PlanCase):
+    ANCHOR = "arn:aws:rolesanywhere:us-east-1:111111111111:trust-anchor/00000000-0000-0000-0000-000000000001"
+    FOREIGN = ANCHOR[:-1] + "2"
+    LOCK = "aws_s3_bucket_object_lock_configuration.b"
+
+    def check(self, *items, others=None, configuration=None):
+        owners = {self.ANCHOR: TAGS[control.TAG], self.FOREIGN: "repository_id:1234"}
+        return control.check_plan({"resource_changes": list(items)}, "fx", OWN, others or {}, owners.get)
+
+    def test_only_a_retention_that_can_be_undone(self):
+        def lock(mode):
+            return {"rule": [{"default_retention": [{"mode": mode, "days": 30}]}]}
+        self.assertEqual(self.check(change(self.LOCK, after={"bucket": "fx-b", **lock("GOVERNANCE")}),
+                                    change("aws_s3_bucket.b", after={"bucket": "fx-b", "tags_all": TAGS}, unknown={"object_lock_configuration": True})), [])
+        for actions in (("create",), ("update",), ("no-op",)):
+            self.refused("COMPLIANCE cannot be undone", change(self.LOCK, actions, after=lock("COMPLIANCE")))
+        self.refused("COMPLIANCE cannot be undone", change("aws_s3_bucket.b", after={"tags_all": TAGS, "object_lock_configuration": [lock("COMPLIANCE")]}))
+        for unknown in ({"rule": True}, {"rule": [{"default_retention": [{"mode": True}]}]}):
+            self.refused("only known after apply", change(self.LOCK, after=lock(None), unknown=unknown))
+        self.refused("only known after apply", change("aws_s3_bucket.b", after={"tags_all": TAGS, "object_lock_configuration": [lock(None)]},
+                                                      unknown={"object_lock_configuration": [{"rule": [{"default_retention": [{"mode": True}]}]}]}))
+
+    def test_types_that_stay_with_the_administrator(self):
+        self.refused("an administrator creates it", change("aws_rolesanywhere_trust_anchor.a", after={"tags_all": TAGS}))
+        for kind in ("public_access_block", "ownership_controls", "acl"):
+            self.refused("New buckets already block public access", change(f"aws_s3_bucket_{kind}.b", after={"bucket": "fx-b"}))
+
+    def role(self, condition, actions=("create",), principal=None, **more):
+        document = {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole", "Condition": condition,
+                                   "Principal": principal or {"Service": control.ROLES_ANYWHERE}}]}
+        return change("aws_iam_role.w", actions, after={"name": "fx-w", "tags_all": TAGS, "assume_role_policy": json.dumps(document)}, **more)
+
+    def test_a_machine_enters_with_its_own_anchor_and_certificate(self):
+        name = {"aws:PrincipalTag/x509Subject/CN": "backup"}
+        self.assertEqual(self.check(self.role({"ArnEquals": {"aws:SourceArn": self.ANCHOR}, "StringEquals": name}),
+                                    self.role({"StringEquals": {"AWS:sourcearn": [self.ANCHOR], **name}}),
+                                    self.role({}, principal={"Service": "lambda.amazonaws.com"})), [])
+        for condition in ({}, {"StringEquals": name}, {"ArnLike": {"aws:SourceArn": self.ANCHOR[:-1] + "*"}, "StringEquals": name},
+                          {"ArnEqualsIfExists": {"aws:SourceArn": self.ANCHOR}, "StringEquals": name},
+                          {"ArnNotEquals": {"aws:SourceArn": self.ANCHOR}, "StringEquals": name},
+                          {"ArnEquals": {"aws:SourceArn": []}, "StringEquals": name},
+                          {"ArnLike": {"aws:SourceArn": [self.ANCHOR, "*"]}, "StringEquals": name}):
+            for actions in (("create",), ("update",), ("no-op",)):
+                self.refused("needs aws:SourceArn", self.role(condition, actions))
+        for condition in ({}, {"StringLike": {"aws:PrincipalTag/x509Subject/CN": "*"}}, {"StringEqualsIfExists": name}, {"StringNotEquals": name}):
+            self.refused("condition on the certificate", self.role({"ArnEquals": {"aws:SourceArn": self.ANCHOR}, **condition}))
+        for arn, text in ((self.FOREIGN, "it has repository_id:1234"), (self.ANCHOR[:-1] + "3", "none that can be read")):
+            self.refused(text, self.role({"ArnEquals": {"aws:SourceArn": [self.ANCHOR, arn]}, "StringEquals": name}))
+        self.refused("needs aws:SourceArn", self.role({}, principal={"Service": ["lambda.amazonaws.com", "RolesAnywhere.amazonaws.com"]}))
+        self.refused("cannot be read", change("aws_iam_role.w", after={"tags_all": TAGS, "assume_role_policy": "[]"}))
+
+    def test_a_profile_has_only_roles_of_its_root(self):
+        head = "arn:aws:iam::111111111111:role/"
+        mine = change("aws_iam_role.w", ("no-op",), before={"arn": head + "fx-w"}, after={"arn": head + "fx-w"})
+
+        def profile(*arns, actions=("create",)):
+            return change("aws_rolesanywhere_profile.p", actions, after={"name": "p", "role_arns": list(arns), "tags_all": TAGS})
+        self.assertEqual(self.check(mine, profile(head + "fx-w")), [])
+        self.assertEqual(self.check(change("aws_rolesanywhere_profile.p", after={"tags_all": TAGS}, unknown={"role_arns": True})), [])
+        for name in ("fx-other", "fx-apply"):
+            for actions in (("create",), ("no-op",)):
+                self.refused("is no role of this root", mine, profile(head + "fx-w", head + name, actions=actions))
+        data = {**change("aws_iam_role.d", ("read",), after={"arn": head + "fx-other"}), "mode": "data"}
+        self.refused("is no role of this root", data, profile(head + "fx-other"))
+        unknown = change("aws_iam_role.w", after={"tags_all": TAGS}, unknown={"assume_role_policy": True})
+        self.refused("its trust anchor cannot be checked", unknown, profile())
+        self.assertEqual(self.check(unknown), [])
+
+    def test_the_owner_of_an_anchor(self):
+        def answer(code, text):
+            def call(*arguments, service):
+                self.assertEqual((service, arguments), ("rolesanywhere", ("list-tags-for-resource", "--resource-arn", self.ANCHOR, "--region", "us-east-1")))
+                return subprocess.CompletedProcess([], code, text, "AccessDenied")
+            return call
+        tags = json.dumps({"tags": [{"key": control.TAG, "value": "repository_id:123"}]})
+        self.assertEqual(control.anchor_owner(self.ANCHOR, answer(0, tags)), "repository_id:123")
+        self.assertIsNone(control.anchor_owner(self.ANCHOR, answer(0, '{"tags": []}')))
+        self.assertIsNone(control.anchor_owner(self.ANCHOR, answer(254, "")))
+
+
+class BucketTags(unittest.TestCase):
+    STATE = {"resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "b", "instances": [{"attributes": {"bucket": "fx-b"}}, {}]},
+                           {"mode": "data", "type": "aws_s3_bucket", "name": "d", "instances": [{"attributes": {"bucket": "fx-other"}}]}]}
+
+    def run_with(self, version, code=0, state=None):
+        called = []
+
+        def call(*arguments):
+            called.append(arguments)
+            return subprocess.CompletedProcess([], code, "", "AccessDenied")
+        with tempfile.TemporaryDirectory() as tmp:
+            if version:
+                (Path(tmp) / ".terraform.lock.hcl").write_text(
+                    f'provider "registry.opentofu.org/hashicorp/aws" {{\n  version     = "{version}"\n  constraints = "~> 6.0"\n}}\n')
+            return called, list(control.enforce_tags(state or self.STATE, Path(tmp), call))
+
+    def test_only_own_buckets(self):
+        for version in ("6.23.0", "6.75.0", "7.0.0"):
+            self.assertEqual(self.run_with(version), ([("put-bucket-abac", "--bucket", "fx-b", "--abac-status", "Status=Enabled")], []))
+        self.assertEqual(self.run_with("6.75.0", state={"version": 4}), ([], []))
+
+    def test_an_older_provider_or_a_refusal_only_warns(self):
+        for version in ("5.100.0", "6.22.9", None):
+            called, warnings = self.run_with(version)
+            self.assertEqual((called, len(warnings)), ([], 1))
+        self.assertIn("AccessDenied", self.run_with("6.75.0", 254)[1][0])
+
+
 class RegistryTests(unittest.TestCase):
     def test_registry_has_names_and_no_values(self):
         data = control.registry({"resources": [
