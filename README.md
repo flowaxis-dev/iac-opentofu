@@ -119,7 +119,7 @@ A root that declares `artifact` needs one deploy with a receipt first, `lambda-d
 
 ### Deliver a static site
 
-`modules/static-site` creates a private bucket behind CloudFront, and `examples/aws-static-site` calls it. From another repository its `source` is `git::https://github.com/flowaxis-dev/iac-opentofu.git//modules/static-site?ref=v3.4.0`. With `service: static-site` the deploy workflow also moves the files. Needs `bootstrap` `v8.4` and the receipt of `site-publish.yml` in `flowaxis-dev/cloud-aws` `v7.1`.
+`modules/static-site` creates a private bucket behind CloudFront, and `examples/aws-static-site` calls it. From another repository its `source` is `git::https://github.com/flowaxis-dev/iac-opentofu.git//modules/static-site?ref=v3.5.0`. With `service: static-site` the deploy workflow also moves the files. Needs `bootstrap` `v8.4` and the receipt of `site-publish.yml` in `flowaxis-dev/cloud-aws` `v7.1`.
 
 How a version goes live:
 
@@ -140,7 +140,24 @@ What to know before using it:
 - **Browsers revalidate HTML on every visit and keep hashed files for a year.** A name counts as hashed with 8 characters `A-Z0-9` or 16 to 20 hexadecimal ones before the extension, and at least one letter among them. The same name with other content stops the deploy.
 - **Old versions stay in the bucket.** Nothing deletes them until `infra.destroy`, which empties the bucket first.
 - **Changing `app` or `prefix` replaces the bucket**, and S3 does not delete one with files. Create a second site instead.
-- Each function has a limit of 10 KB, so about 200 `pages`.
+- Each function has a limit of 10 KB, for the sum of the prelude, the redirects and the `pages`. With only `pages`, that is about 200.
+
+**Own code at the entrance.** `viewer_request_prelude` is JavaScript that runs before the router, and on every path of `api_routes` in a second function, `<prefix>-<app>-api`. Without it the APIs would be outside the protection. It is the body of a function with the parameter `event`:
+
+```hcl
+viewer_request_prelude = var.access_token_sha256 == null ? null : templatefile("${path.module}/gate.js.tftpl", { sha256 = var.access_token_sha256 })
+```
+
+- Return an object with `statusCode` to answer. With anything else, also `return event.request`, the request goes on, with the changes that the code made in `event.request`.
+- In CloudFront a `Set-Cookie` goes into `cookies` of the answer and not into `headers`: `cookies: { access: { value: "...", attributes: "Path=/; Secure; HttpOnly" } }`.
+- CloudFront does not run the function of the headers on these answers, so `content_security_policy` and `headers` are not on a 403 or a redirect. Put what they need in the answer.
+- It is synchronous: no `await`, and no `import`. `require('crypto')` works. An error in the code gives an error to the visitor and does not open the site.
+- The code is in the plan, in the state and in CloudFront. Put the SHA-256 of a token there, never the token.
+- It guards what goes through this distribution. The address of the API itself, such as `execute-api`, stays open: the API keeps its own authorizer.
+
+[`gate.js.tftpl`](examples/aws-static-site/infra/gate.js.tftpl) of the example opens a sandbox only with a cookie, which `/?access=<token>` sets.
+
+**Redirects.** `redirects = { "/old" = "/new" }` answers 301, after the prelude and before `pages` and files. `/old` and `/old/` are the same address. The new address is a path or starts with `https://`, and is used exactly as written: the query string of the visitor is dropped. Paths of `api_routes` do not reach the router, so a redirect there has no effect. Browsers keep a 301 for a long time, so test the address first.
 
 **APIs on the same origin.** `api_routes` sends a path to an HTTP API, also one of [another repository of the prefix](#use-what-another-repository-owns): read its address with `data "aws_apigatewayv2_api"`, as in the example. No permission is needed for that, because CloudFront calls the public address. The API gets the whole path, every header but `Host`, and is never cached. Its own authorizer still decides who may call it.
 
