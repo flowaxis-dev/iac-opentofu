@@ -1,0 +1,26 @@
+// Viewer request. Turns the address into the file of the version that is live. Publishing this function is what
+// switches the version, and the cache key has the new address, so nothing has to be invalidated.
+var release = ${jsonencode(release)};
+var pages = ${jsonencode(pages)};
+var fallback = ${jsonencode(fallback)};
+// The same rule as in tools/site.py: a file with a hash in its name is kept once for all versions.
+var hashed = /[.-]([A-Z0-9]{8}|[0-9a-f]{16,20})\.(avif|css|gif|jpeg|jpg|js|mjs|otf|png|svg|ttf|wasm|webp|woff|woff2)$/;
+
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  var name = uri.slice(uri.lastIndexOf('/') + 1);
+  var found = hashed.exec(name);
+  if (found && /[A-Za-z]/.test(found[1])) {
+    request.uri = '/shared' + uri;
+    return request;
+  }
+  var page = uri.length > 1 && uri.endsWith('/') ? uri.slice(0, -1) : uri;
+  if (pages.includes(page)) {
+    uri = (page === '/' ? '' : page) + '/index.html';
+  } else if (name.indexOf('.') < 0 && !uri.startsWith('/.well-known/')) {
+    uri = '/' + fallback;
+  }
+  request.uri = '/releases/' + release + uri;
+  return request;
+}

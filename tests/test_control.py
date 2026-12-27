@@ -72,6 +72,8 @@ class PlanRules(PlanCase):
                      change("aws_lambda_function.f", after={"role": "arn:aws:iam::111111111111:role/fx-cfn-exec", "tags_all": TAGS})):
             self.refused("belongs to the pipeline", item)
         self.refused("access stack", change("aws_iam_openid_connect_provider.p", after={"tags_all": TAGS}))
+        for kind in ("cache_policy", "origin_access_control", "origin_request_policy", "response_headers_policy"):
+            self.refused("has no owner tag", change(f"aws_cloudfront_{kind}.p", after={"name": "fx-web"}))
 
     def test_another_repository_is_out_of_reach(self):
         state = {"resources": [
@@ -108,6 +110,11 @@ class ScopedIds(PlanCase):
     def others(self, kind, *instances):
         state = {"resources": [{"mode": "managed", "type": kind, "name": "x", "instances": [{"attributes": values} for values in instances]}]}
         return {OTHER: control.registry(state, OTHER, "billing", "c", "r")}
+
+    def test_edge_functions_belong_to_one_repository(self):
+        item = change("aws_cloudfront_function.router", after={"name": "fx-web-router", "tags_all": TAGS})
+        self.assertEqual(self.check(item), [])
+        self.refused("belongs to repository 1234", item, others=self.others("aws_cloudfront_function", {"name": "fx-web-router"}))
 
     def changes(self, kind, values):
         values = {**values, "tags_all": TAGS} if kind == "aws_apigatewayv2_stage" else values

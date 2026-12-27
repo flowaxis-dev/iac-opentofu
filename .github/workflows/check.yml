@@ -7,7 +7,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -26,7 +26,7 @@ jobs:
   infra:
     strategy:
       matrix:
-        example: [aws-bucket, aws-lambda, aws-retention]
+        example: [aws-bucket, aws-lambda, aws-retention, aws-static-site]
     permissions:
       contents: read
     uses: ./.github/workflows/infra.yml

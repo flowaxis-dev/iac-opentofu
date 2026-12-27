@@ -15,3 +15,4 @@
 - In review — Protected retention: control rules, ABAC and `modules/protected-bucket`. Next: in a sandbox account, after the access stack is on `bootstrap` `v8.3`, apply the example, confirm an empty second plan, and try to read, overwrite and delete as the machine.
 
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
+- In review — Static sites: `modules/static-site`, upload and rollback in `deploy.yml`. Next: in a sandbox account, after the access stack is on `bootstrap` `v8.4`, deploy two versions of one site, roll back, and open an API route.
