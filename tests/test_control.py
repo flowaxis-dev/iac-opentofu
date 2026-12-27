@@ -100,6 +100,77 @@ class PlanRules(PlanCase):
         self.assertEqual(self.check(change("aws_iam_role.r", after=role("api")), others=others), [])
 
 
+class ScopedIds(PlanCase):
+    """Types whose ID is only unique inside another resource."""
+    STAGE = "arn:aws:apigateway:us-east-1::/apis/%s/stages/$default"
+    WAYS = (("update",), ("delete",), ("delete", "create"), ("forget",))
+
+    def others(self, kind, *instances):
+        state = {"resources": [{"mode": "managed", "type": kind, "name": "x", "instances": [{"attributes": values} for values in instances]}]}
+        return {OTHER: control.registry(state, OTHER, "billing", "c", "r")}
+
+    def changes(self, kind, values):
+        values = {**values, "tags_all": TAGS} if kind == "aws_apigatewayv2_stage" else values
+        for actions in self.WAYS:
+            yield change(f"{kind}.x", actions, before=values, after=values if set(actions) & {"update", "create"} else None)
+        yield change(f"{kind}.x", ("no-op",), before=values, after=values, importing={"id": values["id"]})
+
+    def stage(self, api):
+        return {"id": "$default", "name": "$default", "api_id": api, "arn": self.STAGE % api}
+
+    def permission(self, function, **more):
+        return {"id": "AllowHttpApi", "statement_id": "AllowHttpApi", "function_name": function, "qualifier": "", **more}
+
+    def test_the_same_id_in_another_place_is_no_conflict(self):
+        for kind, other, own in (
+                ("aws_apigatewayv2_stage", self.stage("other1"), self.stage("mine1")),
+                ("aws_lambda_permission", self.permission("billing"), self.permission("api")),
+                ("aws_lambda_permission", self.permission("api", qualifier="blue"), self.permission("api", qualifier="live")),
+                ("aws_cloudwatch_log_metric_filter", {"id": "errors", "name": "errors", "log_group_name": "/a"},
+                 {"id": "errors", "name": "errors", "log_group_name": "/b"}),
+                ("aws_s3_object", {"id": "index.html", "key": "index.html", "bucket": "a"}, {"id": "index.html", "key": "index.html", "bucket": "b"}),
+                ("aws_appautoscaling_policy", {"id": "cpu", "name": "cpu", "service_namespace": "ecs", "resource_id": "service/a", "scalable_dimension": "d"},
+                 {"id": "cpu", "name": "cpu", "service_namespace": "ecs", "resource_id": "service/b", "scalable_dimension": "d"})):
+            for item in self.changes(kind, own):
+                self.assertEqual(self.check(item, others=self.others(kind, other)), [], item)
+
+    def test_the_item_of_another_repository_stays_out_of_reach(self):
+        # The parent is in no registry here, so only the key of the item itself can refuse the change.
+        for kind, values in [("aws_apigatewayv2_stage", {k: v for k, v in self.stage("other1").items() if k != "arn"}),
+                             ("aws_lambda_permission", self.permission("billing"))] + [
+                (kind, {"id": "x", **{name: name for name in names}}) for kind, names in control.SCOPED.items()]:
+            for item in self.changes(kind, values):
+                self.refused("belongs to repository 1234", item, others=self.others(kind, values))
+
+    def test_a_function_by_any_of_its_names(self):
+        arn = "arn:aws:lambda:us-east-1:111111111111:function:billing"
+        for one, two in ((arn, "billing"), ("billing", arn), (arn + ":live", "billing"), ("111111111111:function:billing", arn)):
+            for item in self.changes("aws_lambda_permission", self.permission(one)):
+                self.refused("belongs to repository 1234", item, others=self.others("aws_lambda_permission", self.permission(two)))
+        function = {OTHER: {"resources": [{"type": "aws_lambda_function", "id": "billing", "name": "billing", "arn": arn}]}}
+        for name in ("billing", arn, arn + ":live", "111111111111:function:billing"):
+            self.refused("billing belongs to repository 1234", change("aws_lambda_permission.p", after={"function_name": name}), others=function)
+
+    def test_registries_written_before_the_key(self):
+        def old(kind, **values):
+            return {OTHER: {"resources": [{"type": kind, **values}]}}
+        stage, permission = "aws_apigatewayv2_stage", "aws_lambda_permission"
+        for item in self.changes(stage, self.stage("mine1")):
+            self.assertEqual(self.check(item, others=old(stage, id="$default", arn=self.STAGE % "other1")), [])
+            self.refused("belongs to repository 1234", item, others=old(stage, id="$default", arn=self.STAGE % "mine1"))
+        for item in self.changes(permission, self.permission("api")):
+            self.assertEqual(self.check(item, others=old(permission, id="AllowHttpApi")), [])
+        # Neither an ARN nor a parent that is checked says whose it is, so the ID still decides.
+        hook = {"id": "drain", "name": "drain", "autoscaling_group_name": "a"}
+        for item in self.changes("aws_autoscaling_lifecycle_hook", hook):
+            self.refused("belongs to repository 1234", item, others=old("aws_autoscaling_lifecycle_hook", id="drain"))
+
+    def test_values_outside_of_aws_have_no_owner(self):
+        password = {"id": "none"}  # the same in every random_password
+        for item in self.changes("random_password", password):
+            self.assertEqual(self.check(item, others=self.others("random_password", password)), [])
+
+
 class SharedUse(PlanCase):
     """Using a resource of another repository, and adding to it, without changing it."""
     ARN = "arn:aws:sns:us-east-1:111111111111:fx-shared"
