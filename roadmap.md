@@ -17,3 +17,4 @@
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
 - In review — Static sites: `modules/static-site`, upload and rollback in `deploy.yml`. Next: in a sandbox account, after the access stack is on `bootstrap` `v8.4`, deploy two versions of one site, roll back, and open an API route.
 - In review — `viewer_request_prelude` and `redirects` of `modules/static-site`. Next: tag `v3.5.0`, then open and close a sandbox of `mfe-luxor` with the gate, on the site and on an API route.
+- In review — Infrastructure check as a step (`.github/actions/infra`). Next: after the tag, move the check of one consumer into its test job.

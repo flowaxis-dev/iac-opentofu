@@ -44,6 +44,18 @@ def target(checkout, directory):
     return root
 
 
+def refuse_credentials(checkout):
+    """Providers run as this user, so the job must not offer them a token to take."""
+    if os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"):
+        raise ValueError("this job has id-token: write; run the check in a job without it")
+    found = subprocess.run(["git", "config", "--name-only", "--get-regexp", r"^http\..*extraheader$"],
+                           cwd=checkout, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if found.returncode == 0:
+        raise ValueError("the checkout keeps a token; set persist-credentials: false in actions/checkout")
+    if found.returncode != 1:
+        raise ValueError("the git configuration of the checkout cannot be read")
+
+
 def run(root):
     check_sources(root)
     tested = any(any(folder.glob(p)) for folder in (root, root / "tests") for p in TESTS)
@@ -102,6 +114,8 @@ def run(root):
 
 if __name__ == "__main__":
     try:
-        run(target(Path(sys.argv[1]), sys.argv[2]))
+        root = target(Path(sys.argv[1]), sys.argv[2])
+        refuse_credentials(Path(sys.argv[1]))
+        run(root)
     except Exception as error:
         sys.exit(f"infrastructure check failed: {clean(error)}")

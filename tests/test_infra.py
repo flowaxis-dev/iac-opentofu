@@ -1,13 +1,14 @@
 import json
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.infra import run, target
+from tools.infra import refuse_credentials, run, target
 
 
 class InfraTests(unittest.TestCase):
@@ -68,6 +69,31 @@ class InfraTests(unittest.TestCase):
         for bad in ("..", "a/../..", str(self.root.parent)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 target(self.root, bad)
+
+    def test_job_with_a_token_is_refused(self):
+        def git(*arguments):
+            subprocess.run(["git", *arguments], cwd=self.root, check=True, capture_output=True)
+
+        clean = {k: v for k, v in os.environ.items() if k != "ACTIONS_ID_TOKEN_REQUEST_URL"}
+        clean.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        with patch.dict(os.environ, clean, clear=True):
+            git("init")
+            refuse_credentials(self.root)
+            with patch.dict(os.environ, ACTIONS_ID_TOKEN_REQUEST_URL="https://example.invalid"), \
+                    self.assertRaisesRegex(ValueError, "id-token"):
+                refuse_credentials(self.root)
+            # actions/checkout v6 keeps the header in another file, reached by an include.
+            (self.root / "header").write_text(
+                '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic synthetic\n')
+            git("config", f"includeIf.gitdir:{self.root}/.git.path", str(self.root / "header"))
+            with self.assertRaisesRegex(ValueError, "persist-credentials") as caught:
+                refuse_credentials(self.root)
+            self.assertNotIn("synthetic", str(caught.exception))
+            git("config", "--unset", f"includeIf.gitdir:{self.root}/.git.path")
+            refuse_credentials(self.root)
+            git("config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic synthetic")
+            with self.assertRaisesRegex(ValueError, "persist-credentials"):
+                refuse_credentials(self.root)
 
     def test_every_workflow_takes_the_runner_from_a_closed_list(self):
         """A free label could send a job with credentials to a self-hosted machine."""

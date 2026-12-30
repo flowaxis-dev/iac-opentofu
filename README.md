@@ -38,6 +38,45 @@ Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predate
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
 - Failures show the stage, file, line and summary. Run `tofu` locally for the full provider message.
 
+### Run the check as a step
+
+GitHub bills each job of a private repository as at least one minute. To check the infrastructure in the job that already tests the application, use the action instead of the workflow. It runs the same check:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      # the tests of the application
+      - name: Check the infrastructure
+        if: ${{ !cancelled() }}
+        uses: flowaxis-dev/iac-opentofu/.github/actions/infra@v3.5.1
+        with:
+          working-directory: infra
+```
+
+The action exists from `v3.5.1` on. `if: ${{ !cancelled() }}` shows the result of the infrastructure also when a test of the application fails.
+
+To move from the workflow:
+
+1. Add the step, and remove the job that calls `infra.yml`.
+2. If a ruleset requires the check of the old job, require the test job instead. Otherwise the pull request waits for a check that never comes.
+3. If the old workflow had a `paths` filter, the step now runs with every run of the test job.
+
+What changes with a step:
+
+- **The job is the boundary, and now it is yours.** The providers of the root run on the same runner as the other steps. The workflow gives them a runner of their own with a read-only token. For the step, use a job with `contents: read` only and without secrets, cloud login or environment. If your test job needs any of these, keep the workflow.
+- The action refuses a job with `id-token: write` and a checkout that keeps its token. It cannot see secrets or other permissions of the job.
+- OpenTofu 1.11.8 stays on `PATH` for the steps that follow.
+- The time limit and `concurrency` are those of your job. Use a Linux runner.
+
+The workflow keeps its input and its result, and calls the same action.
+
 ## Runner
 
 `infra.yml`, `plan.yml` and `deploy.yml` take `runner`, `ubuntu-24.04` by default or `ubuntu-24.04-arm`. Any other value fails before a job starts, so no job with credentials goes to a self-hosted machine. On ARM `.terraform.lock.hcl` needs the hashes of `linux_arm64`, with the command above. See [what works on ARM](https://github.com/flowaxis-dev/core/blob/main/docs/runners.md).
