@@ -9,10 +9,10 @@ jobs:
     needs: first
     uses: ./.github/workflows/infra.yml
     with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-bucket/infra}
-  zh-only:
+  retention:
     uses: ./.github/workflows/infra.yml
     with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-retention/infra}
-  zh-only-cached:
-    needs: zh-only
+  retention-cached:
+    needs: retention
     uses: ./.github/workflows/infra.yml
     with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-retention/infra}
