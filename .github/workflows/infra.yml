@@ -27,19 +27,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: library
           persist-credentials: false
-      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+      - uses: ./library/.github/actions/infra
         with:
-          tofu_version: '1.11.8'
-          tofu_wrapper: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.tofu-plugins
-          key: tofu-1.11.8-${{ runner.os }}-${{ inputs.working-directory }}-${{ hashFiles('src/**/.terraform.lock.hcl') }}
-      - name: Check format, validate and plan offline
-        working-directory: library
-        env:
-          DIRECTORY: ${{ inputs.working-directory }}
-        run: |
-          export TF_PLUGIN_CACHE_DIR="$HOME/.tofu-plugins"
-          mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          python3 -m tools.infra "$GITHUB_WORKSPACE/src" "$DIRECTORY"
+          checkout: src
+          working-directory: ${{ inputs.working-directory }}
