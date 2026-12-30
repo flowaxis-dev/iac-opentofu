@@ -73,7 +73,7 @@ What changes with a step:
 - **The job is the boundary, and now it is yours.** The providers of the root run on the same runner as the other steps. The workflow gives them a runner of their own with a read-only token. For the step, use a job with `contents: read` only and without secrets, cloud login or environment. If your test job needs any of these, keep the workflow.
 - The action refuses a job with `id-token: write` and a checkout that keeps its token. It cannot see secrets or other permissions of the job.
 - OpenTofu 1.11.8 stays on `PATH` for the steps that follow.
-- The time limit and `concurrency` are those of your job. Use a Linux runner.
+- The time limit and `concurrency` are those of your job. Use a Linux runner. On ARM, `.terraform.lock.hcl` needs the `linux_arm64` hashes, see [Runner](#runner).
 
 The workflow keeps its input and its result, and calls the same action.
 
