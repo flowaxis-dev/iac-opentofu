@@ -1,0 +1,40 @@
+name: Check infrastructure offline
+description: Check one OpenTofu root module as a step of a job without credentials.
+inputs:
+  working-directory:
+    description: OpenTofu root module, relative to the checkout
+    default: infra
+  checkout:
+    description: Folder of the checked out repository, relative to the workspace
+    default: .
+runs:
+  using: composite
+  steps:
+    - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f
+      with:
+        tofu_version: '1.11.8'
+        tofu_wrapper: false
+    - id: lock
+      shell: bash
+      env:
+        LOCK: ${{ github.workspace }}/${{ inputs.checkout }}/${{ inputs.working-directory }}/.terraform.lock.hcl
+      run: |
+        hash=none
+        if [[ -f "$LOCK" ]]; then hash=$(sha256sum < "$LOCK" | cut -d ' ' -f 1); fi
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.tofu-plugins
+        key: tofu-1.11.8-${{ runner.os }}-${{ runner.arch }}-${{ inputs.working-directory }}-${{ steps.lock.outputs.hash }}
+    - name: Check format, validate and plan offline
+      shell: bash
+      env:
+        LIBRARY: ${{ github.action_path }}/../../..
+        CHECKOUT: ${{ github.workspace }}/${{ inputs.checkout }}
+        DIRECTORY: ${{ inputs.working-directory }}
+        PYTHONPATH: ''
+      run: |
+        export TF_PLUGIN_CACHE_DIR="$HOME/.tofu-plugins"
+        mkdir -p "$TF_PLUGIN_CACHE_DIR"
+        cd "$LIBRARY"
+        python3 -m tools.infra "$CHECKOUT" "$DIRECTORY"
