@@ -90,3 +90,7 @@ Verified: the functions in Node.js, with the gate of the example, and the mocked
 ## 2026-12-29 · GitHub App in the release flow
 
 `release-flow.yml` and the review check use Core `v3.0.0`. The pull requests of the flow are opened with a token of the GitHub App in `FLOW_APP_CLIENT_ID` and `FLOW_APP_PRIVATE_KEY` instead of `FLOW_TOKEN`, so their checks start without a click. Without the App the run fails and says what is missing. The tag still uses `GITHUB_TOKEN`.
+
+## 2026-12-30 · Choice of the runner
+
+The workflows take `runner`, `ubuntu-24.04` by default or `ubuntu-24.04-arm`, from a closed list. Library checks now run on both, including the state against a local S3 emulator. The examples have the provider hashes of `linux_arm64`: without them `validate` failed on ARM. Nothing ran against AWS.

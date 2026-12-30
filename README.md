@@ -32,11 +32,15 @@ jobs:
 
 Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predates this workflow.
 
-- Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64`.
+- Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64 -platform=linux_arm64`.
 - Set `required_version` to allow OpenTofu 1.11.8.
 - Private modules and registries that need credentials are not supported: the job has none.
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
 - Failures show the stage, file, line and summary. Run `tofu` locally for the full provider message.
+
+## Runner
+
+`infra.yml`, `plan.yml` and `deploy.yml` take `runner`, `ubuntu-24.04` by default or `ubuntu-24.04-arm`. Any other value fails before a job starts, so no job with credentials goes to a self-hosted machine. On ARM `.terraform.lock.hcl` needs the hashes of `linux_arm64`, with the command above. See [what works on ARM](https://github.com/flowaxis-dev/core/blob/main/docs/runners.md).
 
 ## Plan, apply and destroy
 
