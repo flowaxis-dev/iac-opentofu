@@ -1,0 +1,18 @@
+name: Scratch ARM
+on: {push: {branches: [test/runner-arm]}}
+permissions: {contents: read}
+jobs:
+  first:
+    uses: ./.github/workflows/infra.yml
+    with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-bucket/infra}
+  cached:
+    needs: first
+    uses: ./.github/workflows/infra.yml
+    with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-bucket/infra}
+  zh-only:
+    uses: ./.github/workflows/infra.yml
+    with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-retention/infra}
+  zh-only-cached:
+    needs: zh-only
+    uses: ./.github/workflows/infra.yml
+    with: {runner: ubuntu-24.04-arm, working-directory: examples/aws-retention/infra}
