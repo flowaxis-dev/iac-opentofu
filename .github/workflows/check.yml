@@ -6,7 +6,10 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -23,19 +26,25 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet 'moto[server]==5.2.7'
           PATH="$RUNNER_TEMP/venv/bin:$PATH" python3 -m unittest discover -s integration -t . -v
+      - name: Infrastructure check as a step of this job
+        uses: ./.github/actions/infra
+        with:
+          working-directory: examples/aws-bucket/infra
   infra:
     strategy:
       matrix:
         example: [aws-bucket, aws-lambda, aws-retention, aws-static-site]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     permissions:
       contents: read
     uses: ./.github/workflows/infra.yml
     with:
       working-directory: examples/${{ matrix.example }}/infra
+      runner: ${{ matrix.runner }}
   review:
     permissions:
       contents: read
-    uses: flowaxis-dev/core/.github/workflows/review.yml@f1f4c97c6bd4cab9e2c6f4884ad33e305330a731 # v2.1.0
+    uses: flowaxis-dev/core/.github/workflows/review.yml@0325ce50203ad5291bb3bb3c23bae3f41e83f860 # v3.0.0
   flowaxis-merge:
     needs: [check, infra, review]
     if: always()

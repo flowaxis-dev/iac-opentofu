@@ -86,3 +86,17 @@ Not verified: a real account, CloudFront itself, how long a switch takes at the 
 `modules/static-site` takes `viewer_request_prelude`, code of the application that runs before the router and, in a second function, on every API route, and `redirects`, answered with 301 by the router. The limit of 10 KB now counts bytes of the whole function, and no longer characters. Without a prelude there is no second function. An update to this version publishes the router once more, because its code has the list of redirects.
 
 Verified: the functions in Node.js, with the gate of the example, and the mocked tests of the module and of the example with OpenTofu 1.11.8 and the AWS provider 6.75.0. Not verified: CloudFront itself, which runs its own JavaScript engine, and a real account.
+
+## 2026-12-29 · GitHub App in the release flow
+
+`release-flow.yml` and the review check use Core `v3.0.0`. The pull requests of the flow are opened with a token of the GitHub App in `FLOW_APP_CLIENT_ID` and `FLOW_APP_PRIVATE_KEY` instead of `FLOW_TOKEN`, so their checks start without a click. Without the App the run fails and says what is missing. The tag still uses `GITHUB_TOKEN`.
+
+## 2026-12-29 · Infrastructure check as a step
+
+`.github/actions/infra` offers the check of `infra.yml` as a step, so that a caller can run it in its test job and pay for one job. `infra.yml` calls the same action, with the same input, permissions and separate runner. `tools/infra.py` now refuses a job with `id-token: write` and a checkout that keeps a token, because providers of the caller run there. It cannot see other secrets of the job, so the README tells callers that need them to keep the workflow.
+
+Verified: unit tests of the refusals, and the examples with OpenTofu 1.11.8. Library checks runs the action both ways, through the workflow and as a step. Not verified: a caller in another repository.
+
+## 2026-12-30 · Choice of the runner
+
+The workflows take `runner`, `ubuntu-24.04` by default or `ubuntu-24.04-arm`, from a closed list. Library checks now run on both, including the state against a local S3 emulator. The examples have the provider hashes of `linux_arm64`: without them `validate` failed on ARM. Nothing ran against AWS.
