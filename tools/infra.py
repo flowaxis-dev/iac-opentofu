@@ -80,8 +80,8 @@ def run(root):
 
         code, _ = tofu(["init", "-backend=false", "-input=false", "-lockfile=readonly"], 300)
         if code:
-            print("possible causes: .terraform.lock.hcl missing or without linux_amd64 hashes "
-                  "(tofu providers lock -platform=linux_amd64), required_version excluding 1.11.8, "
+            print("possible causes: .terraform.lock.hcl missing or without hashes of the runner "
+                  "(tofu providers lock -platform=linux_amd64 -platform=linux_arm64), required_version excluding 1.11.8, "
                   "or an unreachable or private provider registry or module")
             raise ValueError("init failed")
         print("tofu init passed")

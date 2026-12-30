@@ -6,7 +6,10 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -31,11 +34,13 @@ jobs:
     strategy:
       matrix:
         example: [aws-bucket, aws-lambda, aws-retention, aws-static-site]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     permissions:
       contents: read
     uses: ./.github/workflows/infra.yml
     with:
       working-directory: examples/${{ matrix.example }}/infra
+      runner: ${{ matrix.runner }}
   review:
     permissions:
       contents: read

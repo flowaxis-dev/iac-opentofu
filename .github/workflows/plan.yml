@@ -41,6 +41,10 @@ on:
         description: infra.destroy from pipeline.yaml.
         type: boolean
         default: false
+      runner:
+        description: Runner of every job, ubuntu-24.04 or ubuntu-24.04-arm. Any other value fails before a job starts
+        type: string
+        default: ubuntu-24.04
     secrets:
       TOFU_ENCRYPTION_PASSPHRASE:
         description: At least 32 characters. Protects the state and the saved plan.
@@ -52,7 +56,7 @@ permissions: {}
 jobs:
   plan:
     if: inputs.enabled
-    runs-on: ubuntu-24.04
+    runs-on: ${{ contains(fromJSON('["ubuntu-24.04", "ubuntu-24.04-arm"]'), inputs.runner) && inputs.runner || '' }}
     timeout-minutes: 30
     environment: ${{ inputs.environment }}
     concurrency:

@@ -32,7 +32,7 @@ jobs:
 
 Use `v1.1.0`, an immutable tag, or its full commit SHA. The `v1.0.0` tag predates this workflow.
 
-- Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64`.
+- Commit `.terraform.lock.hcl` with Linux hashes: `tofu providers lock -platform=linux_amd64 -platform=linux_arm64`.
 - Set `required_version` to allow OpenTofu 1.11.8.
 - Private modules and registries that need credentials are not supported: the job has none.
 - For an offline plan, add `tests/*.tftest.hcl` with a `mock_provider` per provider and `command = plan` (see `examples/aws-bucket`). `tofu test` applies by default; without mocks, providers that need no credentials would act on the disposable runner. Without test files the run passes with a warning that the plan was not exercised.
@@ -73,9 +73,13 @@ What changes with a step:
 - **The job is the boundary, and now it is yours.** The providers of the root run on the same runner as the other steps. The workflow gives them a runner of their own with a read-only token. For the step, use a job with `contents: read` only and without secrets, cloud login or environment. If your test job needs any of these, keep the workflow.
 - The action refuses a job with `id-token: write` and a checkout that keeps its token. It cannot see secrets or other permissions of the job.
 - OpenTofu 1.11.8 stays on `PATH` for the steps that follow.
-- The time limit and `concurrency` are those of your job. Use a Linux runner.
+- The time limit and `concurrency` are those of your job. Use a Linux runner. On ARM, `.terraform.lock.hcl` needs the `linux_arm64` hashes, see [Runner](#runner).
 
 The workflow keeps its input and its result, and calls the same action.
+
+## Runner
+
+`infra.yml`, `plan.yml` and `deploy.yml` take `runner`, `ubuntu-24.04` by default or `ubuntu-24.04-arm`. Any other value fails before a job starts, so no job with credentials goes to a self-hosted machine. On ARM `.terraform.lock.hcl` needs the hashes of `linux_arm64`, with the command above. See [what works on ARM](https://github.com/flowaxis-dev/core/blob/main/docs/runners.md).
 
 ## Plan, apply and destroy
 

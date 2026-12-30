@@ -94,3 +94,11 @@ class InfraTests(unittest.TestCase):
             git("config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic synthetic")
             with self.assertRaisesRegex(ValueError, "persist-credentials"):
                 refuse_credentials(self.root)
+
+    def test_every_workflow_takes_the_runner_from_a_closed_list(self):
+        """A free label could send a job with credentials to a self-hosted machine."""
+        expression = """${{ contains(fromJSON('["ubuntu-24.04", "ubuntu-24.04-arm"]'), inputs.runner) && inputs.runner || '' }}"""
+        for name in ("deploy", "infra", "plan"):
+            text = (Path(__file__).resolve().parents[1] / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+            self.assertRegex(text, r"\n      runner:\n        description: .+\n        type: string\n        default: ubuntu-24\.04\n")
+            self.assertEqual([line.split(": ", 1)[1] for line in text.splitlines() if "runs-on:" in line], [expression], name)
